@@ -145,7 +145,7 @@ header .now { flex: none; grid-template-columns: 33px auto; column-gap: 10px; }
 }
 #road[open] { display: flex; }
 #road.full { top: max(15px, env(safe-area-inset-top) + 9px); height: auto; max-height: none; }
-#road[data-view="map"] #streets, #road:not([data-view="map"]) #mapbox, #road:not(.full) #mapbox, #road:not(.full) #roadview { display: none; }
+#road[data-view="map"] #streets, #road:not([data-view="map"]) #mapbox, #road.bare #roadview { display: none; }
 #mapbox { position: relative; flex: 1 1 auto; min-height: 0; overflow: hidden; }
 #mapbox canvas { position: absolute; left: 0; top: 0; image-rendering: pixelated; }
 #map { touch-action: none; cursor: grab; }
@@ -166,6 +166,7 @@ header .now { flex: none; grid-template-columns: 33px auto; column-gap: 10px; }
 #roadhead { flex: none; display: grid; grid-template-columns: 54px minmax(0, 1fr) auto 48px; align-items: center; column-gap: 12px; padding-left: 9px; border-bottom: 3px solid var(--accent); }
 #roadhead b { grid-row: 1 / 3; background: var(--chip); color: var(--ink); font-size: 27px; line-height: 30px; font-weight: 400; text-align: center; letter-spacing: .03em; }
 #roadhead h2 { font-size: 26px; line-height: 22px; font-weight: 400; padding: 9px 0 3px; overflow-wrap: break-word; }
+#roadto:focus { outline: none; }
 #roadhead p { grid-column: 2 / 4; font-size: 21px; line-height: 18px; padding-bottom: 9px; color: var(--soft); }
 #roadeta { font-size: 30px; color: var(--amber); white-space: nowrap; }
 #roadeta.soon { color: var(--green); }
@@ -294,9 +295,9 @@ footer label span { min-width: 76px; }
   </footer>
 </main>
 
-<dialog id="road" class="plate" aria-labelledby="roadto">
+<dialog id="road" class="plate full" aria-labelledby="roadto">
   <div id="roadhead">
-    <b id="roadref"></b><h2 id="roadto"></h2><span id="roadeta" role="timer"></span>
+    <b id="roadref"></b><h2 id="roadto" tabindex="-1" autofocus></h2><span id="roadeta" role="timer"></span>
     <p id="roadsum"></p>
     <button type="button" id="roadclose" aria-label="Close">X</button>
   </div>
@@ -2023,15 +2024,17 @@ function findRoad(bus, stop) {
     alike: keywords(to).filter(w => goal.includes(w)).length,
   })).sort((a, b) => (b.at >= 0) - (a.at >= 0) || b.alike - a.alike);
   const [best] = found;
-  return best && (best.at >= 0 || best.alike || state.mode === "demo") ? best : null;
+  return best && (best.at >= 0 || best.alike || !state.live) ? best : null; // รถสมมติไม่ได้มาป้ายนี้อยู่แล้ว โชว์เส้นทางเต็มของสายนั้น
 }
 
 function openRoad(bus) {
   const stop = state.stop, found = findRoad(bus, stop), list = $("streets"), count = n => `${n} stop${n === 1 ? "" : "s"}`;
-  road = { route: bus.route, dest: bus.dest };
+  // รถสมมติบางคันตั้งปลายทางไว้ไม่ตรงกับสายจริง ใช้ชื่อปลายทางของเส้นที่วาด
+  const goal = found && !state.live && !found.alike ? latin(found.to) : bus.dest;
+  road = { route: bus.route, dest: bus.dest, goal };
   $("road").style.setProperty("--chip", chipColor(bus.route));
   setText($("roadref"), String(bus.route));
-  setText($("roadto"), bus.dest);
+  setText($("roadto"), goal);
   list.replaceChildren();
   let total = 0;
   if (found) {
@@ -2056,13 +2059,13 @@ function openRoad(bus) {
     list.lastChild.classList.add("end");
   }
   setText($("roadsum"), !found ? "No route data" : found.at < 0 ? `${count(total)} on the whole route` : `${count(total)} to go`);
-  setText($("roadnote").firstElementChild, !found ? "The map has no matching route for this bus yet." : found.at < 0 ? "Your stop is not marked on this route." : "");
+  setText($("roadnote").firstElementChild, !found ? "No route line for this bus yet." : found.at >= 0 ? "" : state.live ? "Your stop is not marked on this route." : "Demo bus: it does not use your stop.");
   list.hidden = !found;
   renderRoadEta();
-  if (found?.line) aimMap(found, stop, bus);
-  $("road").classList.toggle("full", !!road.line);
+  aimMap(found, stop, bus);
+  $("road").classList.toggle("bare", !!road.bare);
   $("road").showModal();
-  setRoadView(road.line ? store.get("roadView") || "map" : "streets");
+  setRoadView(road.bare ? "map" : store.get("roadView") || "map");
 }
 function scrollToYou() {
   const list = $("streets"), you = list.querySelector(".you");
@@ -2071,7 +2074,13 @@ function scrollToYou() {
 // ข้อมูลที่แผนที่ต้องใช้: เส้นของทิศนี้ จุดที่เป็นป้ายคุณ และชื่อถนนที่ผ่าน
 function aimMap(found, stop, bus) {
   world ||= (loadWorld(), world);
-  const line = lineReader()(found.line), { pts } = line, here = toMap(stop.lat, stop.lon);
+  const here = toMap(stop.lat, stop.lon);
+  if (!found?.line) { // ไม่มีเส้นทาง: ยังเปิดแผนที่รอบป้ายให้ดู แต่ไม่ลากเส้นเดา
+    Object.assign(road, { bare: true, line: lineReader()(""), names: [], on: new Set(), at: -1, you: here, youName: stop.name });
+    $("map").setAttribute("aria-label", `Map around ${stop.name}. No route line for this bus.`);
+    return;
+  }
+  const line = lineReader()(found.line), { pts } = line;
   const gapTo = i => Math.hypot(pts[i * 2] - here[0], pts[i * 2 + 1] - here[1]);
   const best = line.stops.reduce((b, i) => (gapTo(i) < gapTo(b) - 4 ? i : b), line.stops[0] ?? 0);
   const onLine = found.at >= 0 && gapTo(best) < 40; // ป้ายห่างเส้นไม่เกินราว 110 ม.
@@ -2091,9 +2100,9 @@ function aimMap(found, stop, bus) {
     return { i, name: shortStreet(roads.names[i]), spots };
   }).filter(n => n.spots.length);
   Object.assign(road, {
-    line, names, on: new Set(names.map(n => n.i)), at: onLine ? best : -1, you: here, youName: stop.name, endName: latin(bus.dest).replace(/ \(.*\)$/, ""),
+    line, names, on: new Set(names.map(n => n.i)), at: onLine ? best : -1, you: here, youName: stop.name, endName: latin(road.goal).replace(/ \(.*\)$/, ""),
   });
-  $("map").setAttribute("aria-label", `Map of route ${bus.route} from ${stop.name} to ${bus.dest}. The Streets view lists the same route as text.`);
+  $("map").setAttribute("aria-label", `Map of route ${bus.route} from ${stop.name} to ${road.goal}. The Streets view lists the same route as text.`);
 }
 
 function renderRoadEta() {
@@ -2268,6 +2277,18 @@ function drawMap(t) {
   for (let k = 4; k >= 0; k--) if (wide[k]) for (const l of world.roads[k]) stroke(l, wide[k], abgr(size < 3 && k > 2 ? pal.thin : pal.road[k]));
 
   const w = [3, 3, 5, 5, 7, 9][size], chip = chipColor(road.route);
+  if (!road.bare) drawRoute(line, at, w, chip, size, t);
+  if (size) for (const p of world.sights) { const [x, y] = mapSpot(p.at); icon(p.icon, x, y - 4); }
+  if (!road.bare) { const [x, y] = mapSpot(line.pts.slice(-2)); icon("flag", x + 4, y - 9); }
+  if (state.pos?.gps) { // ตัวคุณจาก GPS
+    const [x, y] = mapSpot(toMap(state.pos.lat, state.pos.lon)), r = still.matches ? 0 : Math.floor(t * 2) % 2;
+    block(x - 3 - r, y - 3 - r, 7 + r * 2, 7 + r * 2, abgr("#fff3d6")); block(x - 2, y - 2, 5, 5, abgr("#3f8fe0"));
+  }
+  if (road.you) { const [x, y] = mapSpot(road.you); icon("sign", x, y - 12); }
+  $("map").getContext("2d").putImageData(mapImg, 0, 0);
+  drawLabels(t, pal);
+}
+function drawRoute(line, at, w, chip, size, t) {
   stroke(line, w + 2, abgr(INK));
   if (at > 0) stroke(line, w, abgr(mix(chip, T.dark ? "#241f45" : "#8d83b3", 0.72)), 0, at);
   stroke(line, w, abgr(chip), Math.max(0, at));
@@ -2277,16 +2298,6 @@ function drawMap(t) {
     block(x - r - 1, y - r - 1, r * 2 + 3, r * 2 + 3, abgr(INK));
     block(x - r, y - r, r * 2 + 1, r * 2 + 1, abgr(i < at ? "#8d83b3" : "#fff3d6"));
   }
-  if (size) for (const p of world.sights) { const [x, y] = mapSpot(p.at); icon(p.icon, x, y - 4); }
-  const [ex, ey] = mapSpot(line.pts.slice(-2));
-  icon("flag", ex + 4, ey - 9);
-  if (state.pos?.gps) { // ตัวคุณจาก GPS
-    const [x, y] = mapSpot(toMap(state.pos.lat, state.pos.lon)), r = still.matches ? 0 : Math.floor(t * 2) % 2;
-    block(x - 3 - r, y - 3 - r, 7 + r * 2, 7 + r * 2, abgr("#fff3d6")); block(x - 2, y - 2, 5, 5, abgr("#3f8fe0"));
-  }
-  if (road.you) { const [x, y] = mapSpot(road.you); icon("sign", x, y - 12); }
-  $("map").getContext("2d").putImageData(mapImg, 0, 0);
-  drawLabels(t, pal);
 }
 function marchDots(line, from, size, shift) { // จุดวิ่งไปทางเดียวกับรถ
   const { W, H } = map, gap = 11, { pts } = line, cream = abgr("#ffffff"), dark = abgr(INK);
@@ -2343,12 +2354,12 @@ function layLabels(ctx) {
   };
   const solid = (at, up, down, side) => { const [x, y] = mapSpot(at).map(v => v * MAP_PX); taken.push([x - side, y - up, x + side, y + down]); };
   if (road.you) solid(road.you, 26, 4, 12);
-  const end = line.pts.slice(-2);
-  solid(end, 22, 4, 12);
+  const end = road.bare ? null : line.pts.slice(-2);
+  if (end) solid(end, 22, 4, 12);
   for (const el of [$("mapkeys")]) taken.push([el.offsetLeft - 6, el.offsetTop - 6, vw, vh]);
   taken.push([0, vh - (vw < 330 ? 102 : 42), 110, vh]); // มาตราส่วน
   if (road.you) put("tag", "you", road.youName, road.you, [14, 28, 6], true);
-  put("tag", "end", road.endName, end, [16, 24, 6], true);
+  if (end) put("tag", "end", road.endName, end, [16, 24, 6], true);
   for (const { name, spots } of road.names) {
     let last = null;
     spots.forEach((p, i) => {
@@ -2421,6 +2432,7 @@ function glideTo(change) { // เลื่อนนุ่มๆ ไปยัง�
   Object.assign(map, a, { glide: { a, b, start: performance.now() / 1000 }, dirty: true });
 }
 function fitRoute() { // ตั้งแต่ป้ายคุณถึงสุดสาย
+  if (road.bare) { map.s = 0.18; [map.x, map.y] = road.you; return; }
   const { line, at, you } = road, from = Math.max(0, at);
   let x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9;
   const add = (x, y) => { x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y); };
