@@ -6,7 +6,7 @@
 <script>
 // ═════════════ CONFIG: แก้ค่าทั้งหมดที่นี่ ═════════════
 const CONFIG = {
-  // ── เวลารถจริง: ข้อมูลของ TTC ผ่าน mytbilisi.ge (เว็บอิสระ ใช้โดยได้รับอนุญาตจากเจ้าของ) ใส่ "" = ไม่ใช้ ──
+  // ── เวลารถจริง: ข้อมูลของ TTC ผ่าน mytbilisi.ge (เจ้าของขอ: ใช้ส่วนตัวเท่านั้น และต้องแสดงเครดิตพร้อมลิงก์) ใส่ "" = ไม่ใช้ ──
   CITY_ARRIVALS_URL: "https://mytbilisi.ge/api/transport/arrivals?stop={stopId}&lang={locale}",
 
   // ── ทางเลือก: เรียก API ของ TTC ตรง ต้องมีคีย์จาก TTC ──
@@ -19,8 +19,8 @@ const CONFIG = {
   TRANSIT_API_KEY: "",     // ถ้ามีจะลอง TTC ก่อน (ส่งเป็น header X-Api-Key) ห้ามใส่ในหน้าเว็บที่คนอื่นเปิดได้
 
   // ที่อยู่ Cloudflare Worker ของคุณ เช่น "https://bus.ชื่อคุณ.workers.dev" (โค้ดอยู่ใน ttc-proxy-worker.js)
-  // ต้องมี เพราะเบราว์เซอร์อ่านข้อมูลข้ามเว็บตรงๆ ไม่ได้ (CORS) เว้นว่าง = DEMO
-  CORS_PROXY_URL: "https://fragrant-silence-c89a.superucom33.workers.dev",
+  // ต้องมี เพราะเบราว์เซอร์อ่านข้อมูลข้ามเว็บตรงๆ ไม่ได้ (CORS) เว้นว่าง = DEMO จนกว่าเจ้าของ mytbilisi.ge จะอนุญาตหน้าเว็บ
+  CORS_PROXY_URL: "",
 
   // ── ป้ายใกล้เคียง ──
   OVERPASS_URL: "https://overpass-api.de/api/interpreter", // OpenStreetMap ใช้เมื่อดึงป้ายจาก TTC ไม่ได้
@@ -41,6 +41,7 @@ const CONFIG = {
   DEMO_SPEED: 10,          // โหมด Demo ให้รถมาถี่ขึ้นกี่เท่า
 };
 </script>
+<meta name="robots" content="noindex">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="description" content="Next buses from the nearest stop in Tbilisi, on an 8-bit street with live weather.">
 <meta name="apple-mobile-web-app-capable" content="yes">
@@ -198,7 +199,10 @@ label input:focus-visible + span { outline: 3px solid var(--green); outline-offs
 #places span { padding: 0 14px; white-space: nowrap; }
 #demo fieldset + fieldset { border-top: 3px solid var(--accent); }
 
-footer { grid-area: foot; margin-top: 15px !important; display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+footer { grid-area: foot; margin-top: 15px !important; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; column-gap: 12px; }
+#via { flex: 1 0 100%; border-top: 3px solid var(--accent); font-size: 21px; line-height: 36px; text-align: center; color: var(--cream); }
+#via[hidden] { display: none; }
+#via:focus-visible { outline: 3px solid var(--green); outline-offset: -4px; }
 footer label span { min-width: 76px; }
 #status { padding-right: 12px; font-size: 21px; line-height: 19px; text-align: right; color: var(--soft); white-space: nowrap; }
 #live { font-weight: 400; color: var(--amber); }
@@ -245,7 +249,6 @@ footer label span { min-width: 76px; }
     <div id="strip">
       <fieldset id="stops"></fieldset>
       <a id="credit" href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">Stops © OpenStreetMap</a>
-      <a id="via" href="https://mytbilisi.ge/transport" target="_blank" rel="noopener" hidden>Buses via mytbilisi.ge</a>
     </div>
     <button type="button" id="next" aria-label="Farther stop">&gt;</button>
   </nav>
@@ -277,6 +280,7 @@ footer label span { min-width: 76px; }
       <label><input type="radio" name="mode" value="demo"><span>Demo</span></label>
     </fieldset>
     <p id="status"><b id="live"></b><br><span id="note"></span></p>
+    <a id="via" href="https://mytbilisi.ge/transport" target="_blank" rel="noopener" hidden></a>
   </footer>
 </main>
 
@@ -504,6 +508,7 @@ async function arrivalsFromTransit(stopId) {
 
 // ข้อมูลของ TTC ที่ mytbilisi.ge ดึงมาแสดง แปลงเป็นรูปแบบเดียวกับ TTC
 // เซิร์ฟเวอร์ตอบ 503 เป็นช่วงสั้นๆ อยู่บ่อย (วัดได้ราว 1 ใน 5) จึงลองซ้ำก่อน แล้วค่อยใช้คำตอบล่าสุดที่ยังไม่เก่า
+const CITY_CREDIT = "Arrivals: TTC, via mytbilisi.ge", CITY_PAGE = "https://mytbilisi.ge/transport"; // เงื่อนไขการใช้ข้อมูล ห้ามเอาออก
 const CITY_MAX_AGE_MS = 5 * 60000;
 const lastCity = {};
 async function askCity(url) {
@@ -533,14 +538,14 @@ async function arrivalsFromCity(stopId) {
   if (age(data) > CITY_MAX_AGE_MS) throw new Error("Arrivals out of date");
   lastCity[stopId] = data;
   const at = Date.now() - age(data);
-  return { at, arrivals: parseArrivals(data.arrivals.map(a => ({
+  return { at, city: true, arrivals: parseArrivals(data.arrivals.map(a => ({
     vehicleMode: String(a.kind || "bus").toUpperCase(), shortName: a.route, headsign: a.headsign,
     realtime: a.realtime, realtimeArrivalMinutes: a.minutes, scheduledArrivalMinutes: a.minutes,
   })), at) };
 }
 
 // เวลารถของป้ายหนึ่ง: ลอง API จริงก่อน ไม่สำเร็จจึงใช้ข้อมูลจำลอง ไม่มีทาง throw
-// คืนค่า { live, why, arrivals: [{ route, dest, eta: Date, scheduled }] }
+// คืนค่า { live, city (มาจาก mytbilisi.ge), why, arrivals: [{ route, dest, eta: Date, scheduled }] }
 async function fetchArrivals(stopId, { demoSpeed = 0 } = {}) {
   let why = "";
   if (!demoSpeed) {
@@ -1812,7 +1817,8 @@ function renderInfo() {
   // LIVE = เวลาจาก API จริง, DEMO (Fallback) = API ใช้ไม่ได้ พร้อมบอกสาเหตุบรรทัดล่าง
   setText($("live"), !state.busReady ? "Loading" : state.live ? "LIVE" : demo ? "DEMO" : "DEMO (Fallback)");
   $("live").className = state.busReady && state.live ? "on" : "";
-  $("via").hidden = !(state.live && CONFIG.CITY_ARRIVALS_URL);
+  $("via").hidden = !(state.live && state.city);
+  setText($("via"), CITY_CREDIT);
   setText($("note"), state.busReady && !state.live && !demo ? state.why
     : state.weatherFailed && !demo ? "Weather offline"
     : state.updated ? `Updated ${hhmm(state.updated)}` : "");
@@ -1893,11 +1899,11 @@ async function loadBuses() {
   if (!state.stop) return;
   const run = ++busRun, demo = state.mode === "demo";
   state.busAt = Date.now();
-  const { live, why, arrivals, at } = await fetchArrivals(state.stop.id, { demoSpeed: demo ? CONFIG.DEMO_SPEED : 0 });
+  const { live, city, why, arrivals, at } = await fetchArrivals(state.stop.id, { demoSpeed: demo ? CONFIG.DEMO_SPEED : 0 });
   if (run !== busRun) return; // สลับป้ายหรือโหมดไปแล้วระหว่างรอ
   const now = Date.now(), old = live === state.live ? state.buses : [];
   Object.assign(state, {
-    buses: mergeArrivals(old, arrivals, now), live, why, updated: new Date(at || now), busReady: true, busAt: now,
+    buses: mergeArrivals(old, arrivals, now), live, city, why, updated: new Date(at || now), busReady: true, busAt: now,
   });
   renderBoard(); renderInfo();
 }
