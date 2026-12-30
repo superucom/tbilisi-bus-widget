@@ -1,0 +1,1371 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Tbilisi Bus</title>
+<script>
+// ═════════════ CONFIG: แก้ค่าทั้งหมดที่นี่ ═════════════
+const CONFIG = {
+  // ── API รถเมล์จริงของทบิลิซิ (TTC, ไม่เป็นทางการ) ──
+  TRANSIT_API_BASE: "https://transit.ttc.com.ge/pis-gateway/api",
+  TRANSIT_PATHS: {         // ถ้า TTC เปลี่ยน path ให้แก้ตรงนี้ที่เดียว
+    stops:    "/v2/stops?locale={locale}",
+    arrivals: "/v2/stops/{stopId}/arrival-times?locale={locale}&ignoreScheduledArrivalTimes=false",
+  },
+  TRANSIT_LOCALE: "en",    // "en" หรือ "ka"
+  TRANSIT_API_KEY: "",     // ส่งเป็น header X-Api-Key ถ้า API ต้องการ
+
+  // เบราว์เซอร์เรียก API ข้ามโดเมนไม่ได้ถ้า API ไม่อนุญาต (CORS) ใส่ proxy ของคุณเองได้ที่นี่
+  // เช่น "https://my-proxy.example/?url=" (URL จริงจะถูกต่อท้ายแบบ encode) เว้นว่าง = เรียกตรง
+  CORS_PROXY_URL: "",
+
+  // ── ป้ายใกล้เคียง ──
+  OVERPASS_URL: "https://overpass-api.de/api/interpreter", // OpenStreetMap ใช้เมื่อดึงป้ายจาก TTC ไม่ได้
+  NEARBY_RADIUS_M: 500,
+  STOPS_CACHE_HOURS: 24,
+  CENTER: { lat: 41.7151, lon: 44.8271 }, // พิกัดสำรอง: กลางเมืองทบิลิซิ
+  MAX_KM_FROM_CENTER: 40,  // อยู่ไกลกว่านี้ถือว่านอกเมือง ให้ใช้พิกัดสำรอง
+  FALLBACK_AFTER_MS: 1500, // ระหว่างรอ GPS ให้แสดงป้ายกลางเมืองไปก่อน
+  MOVE_M: 25,              // เดินเกินกี่เมตรจึงค้นหาป้ายใหม่
+
+  // ── เวลาและการรีเฟรช ──
+  API_TIMEOUT_MS: 6000,
+  BUS_REFRESH_SEC: 30,     // ดึงเวลารถใหม่ทุกกี่วินาที
+  BUS_STOP_SEC: 8,         // รถจอดที่ป้ายนานกี่วินาที (แถวขึ้นคำว่า NOW)
+  MAX_ROWS: 4,
+  WEATHER_CACHE_MIN: 10,   // ใช้อากาศจาก localStorage ซ้ำได้กี่นาที
+  WEATHER_STALE_MIN: 60,   // ถ้าเน็ตหลุด ยอมใช้ข้อมูลเก่าได้ไม่เกินกี่นาที
+  DEMO_SPEED: 10,          // โหมด Demo ให้รถมาถี่ขึ้นกี่เท่า
+};
+</script>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="description" content="Next buses from the nearest stop in Tbilisi, on an 8-bit street with live weather.">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Tbilisi Bus">
+<meta name="format-detection" content="telephone=no">
+<meta name="theme-color" content="#3f9be0">
+<link rel="icon" href="data:image/png;base64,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">
+<link rel="apple-touch-icon" href="data:image/png;base64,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">
+<style>
+:root {
+  --ink: #1a1430; --row: #282043; --cream: #fff3d6; --soft: #c9c0e4;
+  --amber: #ffc34d; --green: #7dea8f; --accent: #fff3d6; --sky: #3f9be0;
+}
+* { box-sizing: border-box; margin: 0; padding: 0; touch-action: manipulation; -webkit-tap-highlight-color: transparent; }
+html, body { height: 100%; overflow: hidden; overscroll-behavior: none; background: var(--sky); }
+body {
+  position: fixed; inset: 0; color: var(--cream);
+  font: 400 24px/1 "Jersey 10", ui-monospace, Menlo, monospace;
+  -webkit-user-select: none; user-select: none; -webkit-touch-callout: none;
+  -webkit-text-size-adjust: 100%; -webkit-font-smoothing: antialiased;
+}
+/* เปิดจากหน้าจอโฮม: 100vh คือเต็มจอจริงรวมหลัง status bar */
+@media (display-mode: standalone) { body { bottom: auto; height: 100vh; } }
+canvas { image-rendering: pixelated; }
+#scene { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+
+/* กรอบ 8-bit: เงา 4 ด้านหนา 3px เท่ากับ 1 พิกเซลของฉาก มุมจึงบากเอง */
+.plate {
+  background: var(--ink); margin: 3px;
+  box-shadow: 0 -3px var(--accent), 0 3px var(--accent), -3px 0 var(--accent), 3px 0 var(--accent);
+}
+.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+
+#ui {
+  position: relative; height: 100%; max-width: 460px; margin: 0 auto;
+  display: grid; grid-template: "head" auto "near" auto "." 1fr "board" auto "demo" auto "foot" auto / minmax(0, 1fr);
+  padding: env(safe-area-inset-top) max(12px, env(safe-area-inset-right)) max(12px, env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left));
+}
+
+header { grid-area: head; padding-top: 8px; display: flex; justify-content: space-between; gap: 12px; }
+header .plate { padding: 0 12px; min-width: 0; height: 72px; display: grid; align-content: center; }
+h1 { font-size: 31px; line-height: 24px; font-weight: 400; letter-spacing: .02em; text-transform: uppercase; overflow: hidden; white-space: nowrap; }
+h1.long { font-size: 23px; line-height: 18px; letter-spacing: 0; white-space: normal; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+header p { font-size: 22px; line-height: 18px; margin-top: 7px; color: var(--amber); white-space: nowrap; }
+h1.long + p { margin-top: 3px; }
+header .now { flex: none; grid-template-columns: 33px auto; column-gap: 10px; }
+#icon { width: 33px; height: 33px; grid-row: span 2; align-self: center; }
+.now #temp { font-size: 31px; line-height: 24px; margin: 0; color: var(--cream); }
+
+/* แถบเลือกป้าย: เลื่อนด้วยนิ้ว หรือกด < > */
+#near { grid-area: near; margin-top: 9px; display: flex; }
+#near[hidden] { display: none; }
+#near button { flex: none; width: 45px; height: 45px; border: 0; background: none; color: var(--accent); font: inherit; font-size: 32px; cursor: pointer; }
+#near button:active { background: var(--row); }
+#near button:disabled { color: #564b7d; }
+#near button:focus-visible, #strip a:focus-visible { outline: 3px solid var(--green); outline-offset: -4px; }
+#strip { flex: 1; min-width: 0; display: flex; overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: none; border: solid var(--row); border-width: 0 3px; }
+#strip::-webkit-scrollbar { display: none; }
+#stops { flex: none; }
+#stops label span { min-width: 72px; padding: 0 10px; }
+#strip a[hidden] { display: none; }
+#strip a { flex: none; padding: 0 14px; font-size: 18px; line-height: 45px; color: var(--soft); white-space: nowrap; }
+
+#board { grid-area: board; position: relative; list-style: none; }
+#board::after { /* ขาตั้งบอร์ด */
+  content: ""; position: absolute; z-index: -1; top: 100%; left: 14%; right: 14%; height: 18px;
+  border: solid var(--ink); border-width: 0 9px;
+}
+#board li { display: grid; grid-template-columns: 54px minmax(0, 1fr) auto; align-items: center; gap: 12px; height: 45px; padding: 0 12px 0 9px; }
+#board li:nth-child(even) { background: var(--row); }
+#board .route { background: var(--chip, var(--amber)); color: var(--ink); font-size: 27px; line-height: 30px; text-align: center; letter-spacing: .03em; }
+#board .dest { font-size: 26px; line-height: 1.2; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#board .eta { font-size: 34px; color: var(--amber); white-space: nowrap; }
+#board .eta i { font-style: normal; display: inline-block; width: .44em; text-align: center; } /* ตัวเลขกว้างเท่ากัน ไม่กระตุกทุกวินาที */
+#board .soon .eta { color: var(--green); }
+#board .here { animation: here 1s steps(2, jump-none) infinite; }
+#board .here .dest, #board .here .eta { color: var(--ink); }
+#board .here .route { background: var(--ink); color: var(--cream); }
+@keyframes here { from { background: var(--green); } to { background: #a9f5b5; } }
+#board .note { display: block; line-height: 45px; text-align: center; color: var(--amber); }
+
+fieldset { border: 0; display: flex; min-width: 0; }
+input[type=radio] { position: absolute; opacity: 0; width: 1px; height: 1px; }
+label { display: block; position: relative; flex: 1; cursor: pointer; }
+label span { display: grid; place-items: center; min-width: 44px; height: 45px; font-size: 24px; color: var(--soft); }
+label:active span { background: var(--row); }
+label input:checked + span { background: var(--accent); color: var(--ink); box-shadow: inset 0 0 0 4px var(--ink); }
+label input:focus-visible + span { outline: 3px solid var(--green); outline-offset: -4px; }
+
+#demo { grid-area: demo; margin-top: 15px; }
+#demo[hidden] { display: none; }
+#demo fieldset + fieldset { border-top: 3px solid var(--accent); }
+
+footer { grid-area: foot; margin-top: 15px !important; display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+footer label span { min-width: 76px; }
+#status { padding-right: 12px; font-size: 21px; line-height: 19px; text-align: right; color: var(--soft); white-space: nowrap; }
+#live { font-weight: 400; color: var(--amber); }
+#live::before { content: ""; display: inline-block; width: 9px; height: 9px; margin-right: 6px; background: currentColor; }
+#live.on { color: var(--green); }
+
+/* จอเตี้ย (Safari ที่ยังมีแถบที่อยู่, iPhone SE) ลดแถวเพื่อให้เห็นฉาก */
+@media (max-height: 700px) { .is-demo #board li:nth-child(n+4) { display: none; } }
+@media (max-height: 600px) {
+  #board li:nth-child(n+4), .is-demo #board li:nth-child(n+3) { display: none; }
+}
+@media (max-width: 350px) { header .plate { padding-inline: 9px; } header { gap: 6px; } header p { font-size: 18px; } footer label span { min-width: 64px; } }
+/* แนวนอน: บอร์ดไปอยู่ขวาแบบเดียวกับ widget */
+@media (orientation: landscape) and (max-height: 500px) {
+  #ui { max-width: none; column-gap: 12px; grid-template: "head head" auto "near board" auto "demo board" 1fr "foot board" auto / minmax(0, 1fr) minmax(0, 350px); }
+  #board { align-self: end; }
+  #board li:nth-child(n+1), .is-demo #board li:nth-child(n+1) { display: grid; }
+  #demo { align-self: end; }
+}
+@media (prefers-reduced-motion: reduce) { #board .here { animation: none; background: var(--green); } }
+</style>
+<!-- ฟอนต์ Jersey 10 (SIL Open Font License 1.1) ฝังไว้ในไฟล์ ไม่ต้องโหลดจากเน็ต -->
+<style>@font-face { font-family: "Jersey 10"; font-weight: 400; src: url(data:font/woff2;base64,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) format("woff2"); }</style>
+</head>
+<body>
+<canvas id="scene" role="img" aria-label="Pixel art street in Tbilisi"></canvas>
+
+<main id="ui">
+  <header>
+    <div class="plate">
+      <h1 id="stop">Locating</h1>
+      <p id="dist">Finding nearby stops</p>
+    </div>
+    <div class="plate now">
+      <canvas id="icon" width="11" height="11" aria-hidden="true"></canvas>
+      <p id="temp">--°C</p>
+      <p id="clock">--:--</p>
+      <span class="sr" id="skyname"></span>
+    </div>
+  </header>
+
+  <nav id="near" class="plate" aria-label="Nearby stops" hidden>
+    <button type="button" id="prev" aria-label="Closer stop">&lt;</button>
+    <div id="strip">
+      <fieldset id="stops"></fieldset>
+      <a id="credit" href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">Stops © OpenStreetMap</a>
+    </div>
+    <button type="button" id="next" aria-label="Farther stop">&gt;</button>
+  </nav>
+
+  <ul id="board" class="plate" aria-label="Next buses"><li class="note">Loading buses</li></ul>
+
+  <form id="demo" class="plate" hidden>
+    <fieldset>
+      <legend class="sr">Time of day</legend>
+      <label><input type="radio" name="phase" value="morning"><span>Morning</span></label>
+      <label><input type="radio" name="phase" value="day"><span>Day</span></label>
+      <label><input type="radio" name="phase" value="evening"><span>Sunset</span></label>
+      <label><input type="radio" name="phase" value="night"><span>Night</span></label>
+    </fieldset>
+    <fieldset>
+      <legend class="sr">Weather</legend>
+      <label><input type="radio" name="sky" value="clear"><span>Clear</span></label>
+      <label><input type="radio" name="sky" value="cloudy"><span>Cloudy</span></label>
+      <label><input type="radio" name="sky" value="rain"><span>Rain</span></label>
+      <label><input type="radio" name="sky" value="snow"><span>Snow</span></label>
+    </fieldset>
+  </form>
+
+  <footer class="plate">
+    <fieldset id="mode">
+      <legend class="sr">Mode</legend>
+      <label><input type="radio" name="mode" value="auto" checked><span>Auto</span></label>
+      <label><input type="radio" name="mode" value="demo"><span>Demo</span></label>
+    </fieldset>
+    <p id="status"><b id="live"></b><br><span id="note"></span></p>
+  </footer>
+</main>
+
+<script>
+"use strict";
+{
+// ═════════════ เน็ตและที่เก็บข้อมูล ═════════════
+async function getJSON(url, headers = {}) {
+  let res;
+  try {
+    res = await fetch(url, { headers, signal: AbortSignal.timeout?.(CONFIG.API_TIMEOUT_MS) });
+  } catch (e) { // เบราว์เซอร์ไม่บอกว่าติด CORS หรือเน็ตหลุด ทั้งสองอย่างมาเป็น TypeError
+    throw new Error(e.name === "TimeoutError" ? "API timed out" : "API unreachable");
+  }
+  if (!res.ok) throw httpError(res.status);
+  return res.json().catch(() => { throw new Error("API format changed"); });
+}
+const viaProxy = url => CONFIG.CORS_PROXY_URL ? CONFIG.CORS_PROXY_URL + encodeURIComponent(url) : url;
+const store = { // โหมดส่วนตัวอาจห้ามใช้ localStorage แอปต้องทำงานต่อได้
+  get(key) { try { return JSON.parse(localStorage.getItem(key)); } catch { return null; } },
+  set(key, value) { try { localStorage.setItem(key, JSON.stringify(value)); } catch { /* ไม่เก็บก็ได้ */ } },
+};
+
+// ═════════════ ป้ายใกล้เคียงและเวลารถ (โค้ดชุดเดียวกันทั้งเว็บและ widget) ═════════════
+// ป้ายจริง 60 ป้ายจากย่านหลัก ใช้เมื่อออฟไลน์หรือ API ล่ม: [รหัสป้าย, ชื่อ, lat, lon]
+// ข้อมูล © OpenStreetMap contributors (ODbL)
+const SAMPLE_STOPS = [
+  ["2192", "Tsaishi Street", 41.71789, 44.82828],
+  ["3567", "Tsaishi Street #42", 41.71806, 44.82516],
+  ["3566", "Tsaishi Street #15", 41.71797, 44.82492],
+  ["2221", "Tsaishi Street #36", 41.71775, 44.82198],
+  ["2191", "Tsaishi Street #36", 41.71783, 44.82188],
+  ["1767", "Mnatobi Street", 41.71156, 44.82215],
+  ["1767", "Mnatobi Street", 41.71129, 44.82212],
+  ["4048", "Elia Lane", 41.71471, 44.83433],
+  ["4546", "Atotsi Street", 41.71741, 44.82029],
+  ["4205", "Atotsi Street", 41.7174, 44.82008],
+  ["3873", "M/S \"Rustaveli\"", 41.70418, 44.79115],
+  ["814", "Rustaveli Metro Station", 41.70318, 44.79113],
+  ["815", "Rustaveli Station", 41.70334, 44.79122],
+  ["3922", "Public School #49", 41.70367, 44.78717],
+  ["2372", "Mikheil Javakhishvili Street", 41.705, 44.79193],
+  ["3923", "Tamar Chovelidze Street", 41.70424, 44.78605],
+  ["3921", "Kote Maqashvili Street", 41.70139, 44.78675],
+  ["2038", "Mikheil Zandukeli Street", 41.70389, 44.78524],
+  ["3908", "Polikarpe Kakabadze Street", 41.70128, 44.78678],
+  ["3894", "Freedom Square", 41.69372, 44.8021],
+  ["822", "Freedom Square", 41.69406, 44.80169],
+  ["3639", "Liberty Square", 41.69272, 44.80208],
+  ["853", "Sulkhan-Saba Street", 41.69256, 44.79933],
+  ["821", "M/S Liberty Square", 41.69527, 44.80008],
+  ["3890", "Vertskhli Street", 41.69338, 44.80479],
+  ["855", "Mikheil Lermontov Street", 41.69135, 44.79843],
+  ["3931", "Nikoloz Baratashvili Street", 41.69625, 44.80389],
+  ["3072", "Station Square", 41.72063, 44.79847],
+  ["799", "Station Square", 41.72067, 44.79856],
+  ["3074", "Station Square", 41.72042, 44.79861],
+  ["3073", "Station Square", 41.72047, 44.7987],
+  ["4335", "Tevdore Mghvdeli Street", 41.7206, 44.7969],
+  ["4336", "Tevdore Mghvdeli Street", 41.72043, 44.79701],
+  ["3075", "Station Square", 41.72024, 44.79887],
+  ["3076", "Station Square", 41.72017, 44.7988],
+  ["1151", "Vake Park", 41.71176, 44.75128],
+  ["3977", "Vake Park", 41.71214, 44.75124],
+  ["3978", "Vake Park", 41.71213, 44.75139],
+  ["3981", "Vake Park", 41.71185, 44.7519],
+  ["3976", "Vake Park", 41.71213, 44.75185],
+  ["3979", "Vake Park", 41.71194, 44.75211],
+  ["3973", "Vake Park", 41.71217, 44.75202],
+  ["3898", "Vake Park", 41.70987, 44.7536],
+  ["1195", "Teimuraz I Street", 41.78754, 44.74949],
+  ["1183", "Mirian Mepe Street #55", 41.78745, 44.74635],
+  ["4333", "Teimuraz I Street", 41.78736, 44.7495],
+  ["1194", "Mirian Mepe Street #90", 41.78724, 44.74615],
+  ["3310", "Tarieli Street", 41.78753, 44.75195],
+  ["2506", "Tarieli Street", 41.78737, 44.75261],
+  ["1193", "Mirian Mepe Street #100", 41.78725, 44.74316],
+  ["3099", "Vazha-Pshavela Avenue #57", 41.72461, 44.73563],
+  ["957", "Ramaz Chkhikvadze Street", 41.72688, 44.73184],
+  ["955", "Irakli Gamrekeli Street", 41.72717, 44.73469],
+  ["956", "Ramaz Chkhikvadze Street", 41.72676, 44.73152],
+  ["2434", "Irakli Gamrekeli street", 41.72707, 44.7351],
+  ["20226", "M/S Isani", 41.68723, 44.8413],
+  ["2601", "M/S Isani", 41.68672, 44.84166],
+  ["1017", "M/S Isani", 41.68673, 44.84137],
+  ["3869", "M/S Isani", 41.68638, 44.84232],
+  ["3089", "M/S Isani", 41.6861, 44.84137],
+].map(([code, name, lat, lon]) => ({ id: "1:" + code, code, name, lat, lon, osm: true }));
+
+// ระยะทางบนผิวโลกเป็นเมตร ด้วยสูตร Haversine
+function haversineM(lat1, lon1, lat2, lon2) {
+  const rad = Math.PI / 180;
+  const a = Math.sin((lat2 - lat1) * rad / 2) ** 2 +
+    Math.cos(lat1 * rad) * Math.cos(lat2 * rad) * Math.sin((lon2 - lon1) * rad / 2) ** 2;
+  return 2 * 6371000 * Math.asin(Math.sqrt(a));
+}
+const distanceM = (a, b) => haversineM(a.lat, a.lon, b.lat, b.lon);
+
+const httpError = status => Object.assign(
+  new Error(status === 401 ? "API key needed" : status === 403 ? "API refused (403)" : "API error " + status), { status });
+
+// ถ้าบริการไหนล่ม พัก 1 นาทีก่อนลองใหม่ ระหว่างนั้นใช้ข้อมูลสำรองทันที ไม่ต้องรอ timeout ทุกครั้ง
+const resting = {};
+async function guarded(service, job) {
+  const rest = resting[service];
+  if (rest && Date.now() < rest.until) throw new Error(rest.why);
+  try {
+    return await job();
+  } catch (e) {
+    if (e.status !== 404) resting[service] = { until: Date.now() + 60000, why: e.message };
+    throw e;
+  }
+}
+
+function fetchTransit(path, params = {}) {
+  const values = { locale: CONFIG.TRANSIT_LOCALE, ...params };
+  const url = CONFIG.TRANSIT_API_BASE + path.replace(/\{(\w+)\}/g, (_, k) => encodeURIComponent(values[k]).replace(/%3A/g, ":"));
+  const headers = CONFIG.TRANSIT_API_KEY ? { "X-Api-Key": CONFIG.TRANSIT_API_KEY } : {};
+  return getJSON(viaProxy(url), headers);
+}
+
+// ชื่อที่มีแต่ภาษาจอร์เจีย ถอดเป็นอักษรละติน เพราะฟอนต์พิกเซลไม่มีตัวจอร์เจีย
+const KA = { ა: "a", ბ: "b", გ: "g", დ: "d", ე: "e", ვ: "v", ზ: "z", თ: "t", ი: "i", კ: "k", ლ: "l", მ: "m", ნ: "n", ო: "o", პ: "p", ჟ: "zh", რ: "r", ს: "s", ტ: "t", უ: "u", ფ: "p", ქ: "k", ღ: "gh", ყ: "q", შ: "sh", ჩ: "ch", ც: "ts", ძ: "dz", წ: "ts", ჭ: "ch", ხ: "kh", ჯ: "j", ჰ: "h" };
+const latin = text => String(text || "")
+  .replace(/[ა-ჰ]+/g, word => { const w = [...word].map(c => KA[c] || c).join(""); return w[0].toUpperCase() + w.slice(1); })
+  .replace(/\s+/g, " ").trim();
+
+// แหล่งที่ 1: รายชื่อป้ายทั้งเมืองจาก TTC เอาเฉพาะป้ายรถเมล์ (ตัดรถไฟใต้ดินและกระเช้า)
+async function stopsFromTransit() {
+  const data = await guarded("ttc", () => fetchTransit(CONFIG.TRANSIT_PATHS.stops));
+  if (!Array.isArray(data)) throw new Error("API format changed");
+  return data
+    .filter(s => (s.vehicleMode || "BUS") === "BUS" && Number.isFinite(s.lat) && Number.isFinite(s.lon))
+    .map(s => ({ id: String(s.id), code: String(s.code || ""), name: latin(s.name), lat: s.lat, lon: s.lon }));
+}
+
+// แหล่งที่ 2: OpenStreetMap ผ่าน Overpass เฉพาะรอบตัวผู้ใช้
+async function stopsFromOSM(lat, lon, area) {
+  const query = `[out:json][timeout:10];node(around:${area},${lat.toFixed(4)},${lon.toFixed(4)})[highway=bus_stop];out;`;
+  const data = await guarded("osm", () => getJSON(CONFIG.OVERPASS_URL + "?data=" + encodeURIComponent(query)));
+  return data.elements.map(({ id, lat, lon, tags = {} }) => {
+    const code = (String(tags.ref || "").match(/\d+/) || [""])[0]; // ref ใน OSM คือรหัสป้ายของ TTC
+    return { id: code ? "1:" + code : "osm:" + id, code, name: latin(tags["name:en"] || tags.name) || "Bus stop", lat, lon, osm: true };
+  });
+}
+
+const stopJobs = {};
+async function loadStops(lat, lon, radius) {
+  const tag = CONFIG.TRANSIT_API_BASE + "|" + CONFIG.TRANSIT_API_KEY.length; // เปลี่ยน API หรือคีย์แล้วโหลดใหม่
+  const c = store.get("tbilisi-bus-stops");
+  const fresh = c && c.tag === tag && Date.now() - c.at < CONFIG.STOPS_CACHE_HOURS * 3600000;
+  if (fresh && (!c.area || haversineM(lat, lon, c.lat, c.lon) + radius <= c.area)) return c.stops;
+
+  const area = Math.max(1500, radius), key = lat.toFixed(2) + lon.toFixed(2);
+  const download = async () => {
+    for (const [source, covers] of [[stopsFromTransit, 0], [stopsFromOSM, area]]) {
+      try {
+        const stops = await source(lat, lon, area);
+        if (!stops.length) continue;
+        store.set("tbilisi-bus-stops", { tag, at: Date.now(), lat, lon, area: covers, stops });
+        return stops;
+      } catch (e) { console.log("Stops: " + e.message); }
+    }
+    return SAMPLE_STOPS;
+  };
+  stopJobs[key] = stopJobs[key] || download().finally(() => { delete stopJobs[key]; });
+  return stopJobs[key];
+}
+
+// ทุกป้ายในรัศมี เรียงจากใกล้ที่สุดไปไกลที่สุด
+async function findNearbyStops(lat, lon, radiusMeters = 500) {
+  return byDistance(await loadStops(lat, lon, radiusMeters), lat, lon).filter(s => s.meters <= radiusMeters);
+}
+const byDistance = (stops, lat, lon) => stops
+  .map(s => ({ ...s, meters: haversineM(lat, lon, s.lat, s.lon) }))
+  .sort((a, b) => a.meters - b.meters)
+  .filter((s, i, all) => all.findIndex(o => o.id === s.id) === i); // OSM มีบางป้ายซ้ำรหัส เก็บจุดที่ใกล้กว่า
+
+// ถ้าในรัศมีไม่มีป้ายเลย ขยายวงออกไป แล้วแสดง 5 ป้ายที่ใกล้ที่สุดแทนจอว่าง
+async function stopsToShow({ lat, lon }) {
+  const near = await findNearbyStops(lat, lon, CONFIG.NEARBY_RADIUS_M);
+  if (near.length) return near;
+  const wider = await findNearbyStops(lat, lon, 1500);
+  return (wider.length ? wider : byDistance(SAMPLE_STOPS, lat, lon)).slice(0, 5);
+}
+
+// เวลารถของป้ายหนึ่ง: ลอง API จริงก่อน ไม่สำเร็จจึงใช้ข้อมูลจำลอง ไม่มีทาง throw
+// คืนค่า { live, why, arrivals: [{ route, dest, eta: Date, scheduled }] }
+async function fetchArrivals(stopId, { demoSpeed = 0 } = {}) {
+  let why = "";
+  if (!demoSpeed) {
+    try {
+      if (stopId.startsWith("osm:")) throw new Error("Stop has no TTC ID");
+      const data = await guarded("ttc", () => fetchTransit(CONFIG.TRANSIT_PATHS.arrivals, { stopId }));
+      return { live: true, why, arrivals: parseArrivals(data) };
+    } catch (e) {
+      why = e.message;
+      console.log("Arrivals: " + why);
+    }
+  }
+  return { live: false, why, arrivals: mockArrivals(stopId, demoSpeed || 1) };
+}
+
+function parseArrivals(data) {
+  if (!Array.isArray(data)) throw new Error("API format changed");
+  const now = Date.now();
+  const list = data
+    .filter(a => (a.vehicleMode || a.mode || "BUS") === "BUS")
+    .map(a => {
+      const minutes = a.realtime ? a.realtimeArrivalMinutes : a.scheduledArrivalMinutes ?? a.realtimeArrivalMinutes;
+      // API บอกเป็นนาทีเต็ม จึงใช้กึ่งกลางของนาทีนั้นเป็นจุดนับถอยหลัง
+      return { route: String(a.shortName ?? ""), dest: latin(a.headsign), scheduled: !a.realtime, minutes, eta: new Date(now + (minutes + 0.5) * 60000) };
+    })
+    .filter(a => a.route && Number.isFinite(a.minutes) && a.minutes >= 0);
+  if (data.length && !list.length) throw new Error("API format changed");
+  return list.sort((a, b) => a.eta - b.eta);
+}
+
+// ข้อมูลจำลอง: every = รถมาทุกกี่นาที
+const MOCK_LINES = [
+  { route: "301", dest: "Didi Dighomi", every: 9 },
+  { route: "302", dest: "Vake Park",    every: 13 },
+  { route: "314", dest: "Station Sq.",  every: 11 },
+  { route: "326", dest: "Liberty Sq.",  every: 17 },
+];
+const hash = text => [...String(text)].reduce((h, c) => (h * 31 + c.charCodeAt(0)) >>> 0, 7);
+
+function mockArrivals(stopId, speed) {
+  const now = Date.now();
+  return MOCK_LINES.map((line, i) => {
+    const gap = line.every * 60000 / speed;
+    const shift = (hash(stopId) % 1000 + i * 191) * 1000;
+    // อิงนาฬิกาจริงและรหัสป้าย เว็บกับ widget จึงได้เวลาเดียวกัน และรีเฟรชแล้วไม่สุ่มใหม่
+    const eta = Math.floor((now + shift) / gap + 1) * gap - shift;
+    return { route: line.route, dest: line.dest, scheduled: false, eta: new Date(eta) };
+  }).sort((a, b) => a.eta - b.eta);
+}
+
+// ═════════════ สภาพอากาศ (Open-Meteo) ═════════════
+const CACHE_KEY = "tbilisi-bus-weather";
+
+function readWeatherCache(pos) {
+  const c = store.get(CACHE_KEY);
+  return c && distanceM(pos, c.pos) < 5000 ? c : null;
+}
+
+async function fetchWeather(pos) {
+  const cache = readWeatherCache(pos);
+  const age = cache ? (Date.now() - cache.at) / 60000 : Infinity;
+  if (age >= 0 && age < CONFIG.WEATHER_CACHE_MIN) return cache;
+  try {
+    const { current } = await getJSON(
+      "https://api.open-meteo.com/v1/forecast" +
+      `?latitude=${pos.lat}&longitude=${pos.lon}` +
+      "&current=temperature_2m,weather_code,is_day&timezone=Asia%2FTbilisi"
+    );
+    const fresh = {
+      at: Date.now(), pos,
+      data: { temp: Math.round(current.temperature_2m), code: current.weather_code, isDay: current.is_day === 1 },
+    };
+    store.set(CACHE_KEY, fresh);
+    return fresh;
+  } catch (e) {
+    console.warn("Weather:", e);
+    return age < CONFIG.WEATHER_STALE_MIN ? cache : null;
+  }
+}
+
+function skyFromCode(code) {
+  if (code <= 1) return "clear";
+  if ((code >= 71 && code <= 77) || code === 85 || code === 86) return "snow";
+  if ((code >= 51 && code <= 67) || (code >= 80 && code <= 82) || code >= 95) return "rain";
+  return "cloudy"; // 2–3, 45–48
+}
+
+// ═════════════ เวลา (ทบิลิซิ = UTC+4 ตลอดปี) ═════════════
+const tbilisi = date => new Date(date.getTime() + 4 * 3600000);
+const hhmm = date => tbilisi(date).toISOString().slice(11, 16);
+
+function phaseOf(now, isDay) {
+  const hour = tbilisi(now).getUTCHours();
+  const month = tbilisi(now).getUTCMonth() + 1;
+  const duskHour = month >= 4 && month <= 8 ? 19 : 17;
+  if (!isDay) return "night";
+  if (hour < 10) return "morning";
+  return hour >= duskHour ? "evening" : "day";
+}
+
+// ═════════════ สถานะ ═════════════
+const state = {
+  mode: "auto", demo: null,
+  pos: null, stops: [], stop: null, picked: false, // picked = ผู้ใช้เลือกป้ายเอง
+  weather: null, weatherFailed: false,
+  buses: [], busReady: false, busAt: 0, live: false, why: "", updated: null,
+};
+
+function currentTheme() {
+  if (state.mode === "demo") return state.demo;
+  const now = new Date(), hour = tbilisi(now).getUTCHours(), w = state.weather;
+  return {
+    phase: phaseOf(now, w ? w.isDay : hour >= 7 && hour < 19),
+    sky: w ? skyFromCode(w.code) : "clear",
+  };
+}
+
+// อุณหภูมิสมมุติของโหมด Demo
+const DEMO_TEMP = { morning: 14, day: 24, evening: 19, night: 11 };
+const DEMO_TEMP_SHIFT = { clear: 0, cloudy: -3, rain: -6, snow: -25 };
+
+// ═════════════ สีและธีม (ชุดเดียวกับ widget) ═════════════
+const INK = "#1a1430", AMBER = "#ffc34d";
+const ROUTE_COLORS = { 301: "#ffb13d", 302: "#6fd08c", 314: "#7cc4ff", 326: "#ff9d9d" };
+const CHIPS = [...Object.values(ROUTE_COLORS), "#ffe07a", "#c9a6ff", "#8fe3d6"];
+const chipColor = route => ROUTE_COLORS[route] || CHIPS[hash(route) % CHIPS.length]; // สายอื่นได้สีคงที่ของตัวเอง
+const PHASES = {
+  morning: { sky: ["#6fb7d9", "#a3d3dc", "#f7dcb4", "#fbc493"], grey: "#aeb7bf", tint: "#ffd9a8", dim: 0.12, accent: "#ffcf7a" },
+  day:     { sky: ["#3f9be0", "#5fb2ea", "#8accf0", "#c3e8f5"], grey: "#94a6b4", tint: "#ffffff", dim: 0,    accent: "#fff3d6" },
+  evening: { sky: ["#3b2a63", "#8a3f73", "#e0675a", "#f9ab5c"], grey: "#5f5068", tint: "#5a2456", dim: 0.32, accent: "#ff9e5e" },
+  night:   { sky: ["#0b1030", "#141a45", "#1f2759", "#2f3770"], grey: "#1d2233", tint: "#0b1030", dim: 0.55, accent: "#8fa8ff" },
+};
+const GREY_AMOUNT = { clear: 0, cloudy: 0.55, rain: 0.75, snow: 0.6 };
+
+function mix(a, b, t) {
+  const ch = (hex, i) => parseInt(hex.slice(1 + i * 2, 3 + i * 2), 16);
+  return "#" + [0, 1, 2]
+    .map(i => Math.round(ch(a, i) + (ch(b, i) - ch(a, i)) * t).toString(16).padStart(2, "0"))
+    .join("");
+}
+
+// ═════════════ Pixel art ═════════════
+const SPRITES = {
+  sun: [
+    ".....y.....", ".y.......y.", "...yyyyy...", "..yyyyyyy..", "..yyyyyyy..", "y.yyyyyyy.y",
+    "..yyyyyyy..", "..yyyyyyy..", "...yyyyy...", ".y.......y.", ".....y.....",
+  ],
+  moon: [
+    "...........", "...mmmm....", "..mmm......", ".mmm.......", ".mmm.......", ".mmm.......",
+    ".mmmm....m.", "..mmmmmmm..", "...mmmmm...", "...........", "...........",
+  ],
+  cloudy: [
+    "...........", "...........", "....www....", "..wwwwww...", ".wwwwwwwww.", "wwwwwwwwwww",
+    "wwwwwwwwwww", ".ggggggggg.", "...........", "...........", "...........",
+  ],
+  rain: [
+    "....www....", "..wwwwww...", ".wwwwwwwww.", "wwwwwwwwwww", ".ggggggggg.", "...........",
+    ".b...b...b.", ".b...b...b.", "...b...b...", "...b...b...", "...........",
+  ],
+  snow: [
+    "....www....", "..wwwwww...", ".wwwwwwwww.", "wwwwwwwwwww", ".ggggggggg.", "...........",
+    ".s...s...s.", "...........", "...s...s...", "...........", ".s...s...s.",
+  ],
+  cat:  ["k.k....", "kkk...k", "kyk...k", "kkkkkk.", ".kkkkk.", ".k.k.k."],
+  cat2: ["k.k....", "kkk....", "kyk..kk", "kkkkkk.", ".kkkkk.", ".k.k.k."],
+  cat3: ["k.k....", "kkk...k", "kkk...k", "kkkkkk.", ".kkkkk.", ".k.k.k."],
+  person:  [".hhh.", ".hff.", ".fff.", ".ccc.", "ccccc", "ccccc", ".ccc.", ".l.l.", ".l.l.", ".k.k."],
+  person2: [".hhh.", ".hff.", ".fff.", ".ccc.", "ccccc", "ccccc", ".ccc.", "..ll.", ".l.l.", ".k..k"],
+  umbrella: ["...r...", ".rrrrr.", "rrrrrrr", "r..k..r"],
+  bird:  ["b...b", ".b.b.", "..b.."],
+  bird2: [".....", "bb.bb", "..b.."],
+};
+const INKS = {
+  y: "#ffd84d", m: "#fff0b8", w: "#ffffff", g: "#a9b6c6", b: "#58b7ff", s: "#d9f1ff", k: "#2a2233",
+  h: "#4a2d22", f: "#f0c39b", l: "#3b4568", r: "#e0504a",
+};
+const DIGIT_ROWS = {
+  0: [7, 5, 5, 5, 7], 1: [2, 6, 2, 2, 7], 2: [7, 1, 7, 4, 7], 3: [7, 1, 7, 1, 7], 4: [5, 5, 7, 1, 1],
+  5: [7, 4, 7, 1, 7], 6: [7, 4, 7, 5, 7], 7: [7, 1, 1, 1, 1], 8: [7, 5, 7, 5, 7], 9: [7, 5, 7, 1, 7],
+};
+const BAYER = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5];
+
+const makeCanvas = (w, h) => Object.assign(document.createElement("canvas"), { width: w, height: h });
+
+function pen(ctx, dx = 0, dy = 0) {
+  const px = (x, y, w, h, color) => {
+    ctx.fillStyle = color;
+    ctx.fillRect(Math.round(x + dx), Math.round(y + dy), w, h);
+  };
+  px.sprite = (name, x, y, inks = INKS) => SPRITES[name].forEach((row, r) =>
+    [...row].forEach((c, i) => { if (c !== ".") px(x + i, y + r, 1, 1, inks[c]); }));
+  return px;
+}
+
+// ═════════════ ฉาก ═════════════
+// พิกัดในฉากเหมือน widget ทุกอย่าง: พื้นทางเท้าอยู่ที่ y = 64, บ้านหลังแรก x = 3–40
+const sceneEl = document.getElementById("scene");
+const screenCtx = sceneEl.getContext("2d");
+const still = matchMedia("(prefers-reduced-motion: reduce)");
+const view = { W: 0, H: 0, G: 0, PX: 3, ox: 0, head: 0, safeTop: 0 };
+let T = null;          // สีของธีมปัจจุบัน
+let layers = null;     // ภาพนิ่ง 3 ชั้น: ท้องฟ้า, เขา, ถนน
+let fade = null;       // ภาพก่อนเปลี่ยนธีม ใช้ละลายแบบ dither
+
+function makeTheme({ phase, sky }) {
+  const P = PHASES[phase];
+  const bands = P.sky.map(c => mix(c, P.grey, GREY_AMOUNT[sky]));
+  return {
+    phase, sky, bands,
+    dark: phase === "night" || phase === "evening",
+    snow: sky === "snow", rain: sky === "rain",
+    lit: color => mix(color, P.tint, P.dim), // ย้อมสีวัตถุตามช่วงเวลา
+    glass: phase === "night" || phase === "evening" ? "#ffd873" : "#a9dcec",
+    accent: P.accent,
+  };
+}
+
+const farHill = x => hillHeight() * 0.9 + 7 * Math.sin((x - view.ox + 12) / 24) + 2 * Math.sin((x - view.ox) / 7);
+const nearHill = x => hillHeight() * 0.7 + 4 * Math.sin((x - view.ox + 60) / 17);
+const hillHeight = () => Math.max(24, Math.min(68, (view.G - view.head) * 0.6));
+
+function paintSky() {
+  const { W, H, G, safeTop, head } = view, { bands, phase, sky } = T;
+  const c = makeCanvas(W, H), px = pen(c.getContext("2d"));
+  const step = Math.max(8, Math.round((G - hillHeight() * 0.55) / 4));
+  const dither = (y, rows, color) => { // ไล่สีลงด้วยลายจุด
+    for (let r = 0; r < rows; r++) for (let x = 0; x < W; x++)
+      if (BAYER[(x & 3) + (r & 3) * 4] < ((r + 1) * 16) / (rows + 1)) px(x, y + r, 1, 1, color);
+  };
+  bands.forEach((color, i) => {
+    px(0, i * step, W, i === 3 ? H : step, color);
+    if (i) dither(i * step - 4, 4, color);
+  });
+  // แถบเข้มหลัง status bar ให้ตัวหนังสือสีขาวของ iOS อ่านออกทุกธีม
+  if (safeTop) {
+    px(0, 0, W, safeTop, topColor());
+    dither(safeTop, 4, bands[0]);
+    px(0, safeTop + 4, W, Math.max(0, step - 4 - safeTop - 4), bands[0]);
+    for (let r = 0; r < 4; r++) for (let x = 0; x < W; x++)
+      if (BAYER[(x & 3) + r * 4] >= ((r + 1) * 16) / 5) px(x, safeTop + r, 1, 1, topColor());
+  }
+  if (sky !== "clear") return c;
+
+  // ดวงอาทิตย์ / ดวงจันทร์
+  const ridge = G - hillHeight() - 8, room = Math.max(0, ridge - head);
+  const spot = {
+    morning: [0.80, head + room * 0.70, 8], day: [0.74, head + room * 0.42, 8],
+    evening: [0.60, G - hillHeight() * 0.92 - 13, 12], night: [0.76, head + room * 0.42, 8],
+  }[phase];
+  const cx = Math.round(W * spot[0]), cy = Math.round(spot[1]), r = spot[2];
+  const color = { morning: "#ffe27a", day: "#ffd84d", evening: "#ffcf5e", night: "#fff0b8" }[phase];
+  for (let y = -r; y <= r; y++) for (let x = -r; x <= r; x++) {
+    if (x * x + y * y > r * r + 1) continue;
+    if (phase === "night" && (x - 4) ** 2 + (y + 3) ** 2 < 50) continue;
+    if (phase === "evening" && y > 1 && y % 3 === 0) continue;
+    px(cx + x, cy + y, 1, 1, color);
+  }
+  if (phase === "day" || phase === "morning") {
+    [[0, -1], [0, 1], [1, 0], [-1, 0]].forEach(([x, y]) => px(cx + x * 12 - (y ? 0 : 1), cy + y * 12 - (x ? 0 : 1), y ? 1 : 3, x ? 1 : 3, color));
+    [[-1, -1], [1, -1], [-1, 1], [1, 1]].forEach(([x, y]) => { px(cx + x * 8, cy + y * 8, 1, 1, color); px(cx + x * 9, cy + y * 9, 1, 1, color); });
+  }
+  return c;
+}
+
+function topColor() { return view.safeTop ? mix(T.bands[0], INK, 0.28) : T.bands[0]; }
+
+function paintHills() {
+  const { W, H, G, ox } = view, { lit, bands, glass, dark, snow } = T;
+  const c = makeCanvas(W, H), px = pen(c.getContext("2d"));
+  const white = lit("#f4fbff");
+
+  // เทือกเขาคอเคซัสไกลสุด
+  const peak = mix(lit("#7f93b5"), bands[2], 0.55), cap = mix(lit("#ffffff"), bands[2], 0.35);
+  for (let x = 0; x < W; x++) {
+    const u = x - ox + 400;
+    const h = Math.round(hillHeight() * 0.92 + 12 - Math.abs((u % 46) - 23) * 0.5 - Math.abs((u % 17) - 8) * 0.3);
+    px(x, G - h, 1, h, peak);
+    px(x, G - h, 1, 3 + (x % 3), cap);
+  }
+  // เขา Mtatsminda กับเสาโทรทัศน์
+  const far = mix(lit(snow ? "#b9cdd0" : "#6d9a86"), bands[2], 0.4);
+  for (let x = 0; x < W; x++) px(x, G - Math.round(farHill(x)), 1, 90, far);
+  const b = G - Math.round(farHill(ox + 46)), mast = lit("#d8dde2");
+  px(ox + 46, b - 22, 1, 23, mast);
+  px(ox + 45, b - 14, 3, 2, mast);
+  px(ox + 45, b - 7, 3, 1, mast);
+  px(ox + 44, b - 3, 1, 5, mast);
+  px(ox + 48, b - 3, 1, 5, mast);
+
+  // เนินเมืองเก่า
+  const near = mix(lit(snow ? "#d5e4e6" : "#4f8463"), bands[2], 0.12);
+  for (let x = 0; x < W; x++) px(x, G - Math.round(nearHill(x)), 1, 90, near);
+
+  // กระเช้าลอยฟ้า (เส้นสาย)
+  const [x1, y1, x2, y2] = cableLine();
+  for (let x = x1; x <= x2; x++) px(x, y1 + ((y2 - y1) * (x - x1)) / (x2 - x1), 1, 1, mix(lit("#3d3a4c"), bands[2], 0.25));
+
+  px(x1 - 4, y1 - 4, 8, 7, lit("#c9c2b4")); // สถานีกระเช้า
+  px(x1 - 5, y1 - 6, 10, 2, snow ? white : lit("#8f4f45"));
+
+  // ป้อม Narikala
+  const stone = mix("#d9b27c", T.phase === "night" ? "#3a2b45" : lit("#d9b27c"), 0.5), stoneShade = mix(stone, INK, 0.25);
+  for (let x = 98; x < 131; x++) {
+    const y = G - Math.round(nearHill(ox + x));
+    px(ox + x, y - 5 - (x % 3 ? 0 : 1), 1, 8, stone);
+  }
+  [[96, 13], [110, 10], [124, 14]].forEach(([x, h]) => {
+    const y = G - Math.round(nearHill(ox + x + 3));
+    px(ox + x, y - h, 7, h + 3, stone);
+    px(ox + x + 5, y - h, 2, h + 3, stoneShade);
+    [0, 2, 4, 6].forEach(i => px(ox + x + i, y - h - 1, 1, 1, stone));
+    px(ox + x + 2, y - h + 4, 1, 2, dark ? glass : stoneShade);
+    if (snow) px(ox + x, y - h - 1, 7, 1, white);
+  });
+
+  // บ้านบนเนิน
+  const walls = ["#f0d3a2", "#e8b48c", "#d9c7b0", "#c9d6c4", "#e6a893"];
+  [...Array(Math.ceil(W / 5))].map((_, i) => ({ i, x: (i * 37 + 11) % W, d: 5 + ((i * 13) % 22) }))
+    .sort((a, b) => a.d - b.d)
+    .forEach(({ i, x, d }) => {
+      const y = G - Math.round(nearHill(x)) + d;
+      px(x, y, 7, 7, mix(lit(walls[i % 5]), near, 0.15));
+      px(x - 1, y - 2, 9, 2, snow ? white : mix(lit("#b9533c"), near, 0.15));
+      px(x + 1, y + 2, 2, 2, i % 3 ? glass : near);
+      px(x + 4, y + 2, 2, 2, i % 4 ? glass : near);
+    });
+
+  // โบสถ์จอร์เจีย หลังคากรวย
+  const cy = G - Math.round(nearHill(ox + 91)) + 2, chapel = lit("#ead3ac"), cone = snow ? white : lit("#7d8f86");
+  px(ox + 86, cy - 7, 11, 9, chapel);
+  px(ox + 85, cy - 9, 13, 2, cone);
+  px(ox + 89, cy - 16, 5, 7, chapel);
+  px(ox + 91, cy - 14, 1, 4, dark ? glass : lit("#8a6a4a"));
+  [5, 5, 3, 3, 1, 1].forEach((w, i) => px(ox + 91 - (w >> 1), cy - 17 - i, w, 1, cone));
+  px(ox + 91, cy - 25, 1, 3, lit("#e9c25a"));
+  px(ox + 90, cy - 24, 3, 1, lit("#e9c25a"));
+  return c;
+}
+
+function cableLine() {
+  const { G, ox } = view;
+  return [ox + 8, G - Math.round(farHill(ox + 8)) + 1, ox + 97, G - Math.round(nearHill(ox + 99)) - 12];
+}
+
+function paintStreet() {
+  const { W, H, G, ox } = view, { lit, glass, snow, rain, dark } = T;
+  const c = makeCanvas(W, H), ctx = c.getContext("2d"), white = lit("#f4fbff");
+  const wood = lit("#7d4a2c"), beam = lit("#a96a3f");
+
+  const houseA = px => { // บ้านทบิลิซิ ระเบียงไม้ฉลุ (หลังเดียวกับ widget)
+    px(5, 31, 33, 33, lit("#efbf8f"));
+    px(35, 31, 3, 33, lit("#d79c6d"));
+    px(3, 28, 37, 3, lit("#b9533c"));
+    px(5, 25, 33, 3, lit("#cf6a4c"));
+    px(28, 20, 4, 6, lit("#9b4a37"));
+    if (snow) { px(5, 24, 33, 2, white); px(3, 27, 37, 1, white); px(28, 19, 4, 1, white); }
+    [9, 18, 27].forEach(x => { px(x, 35, 6, 9, wood); px(x + 1, 36, 4, 8, glass); px(x + 3, 36, 1, 8, wood); });
+    px(4, 33, 35, 1, wood);
+    px(4, 46, 35, 2, wood);
+    px(4, 41, 35, 1, beam);
+    for (let x = 4; x <= 38; x += 2) px(x, 42, 1, 4, beam);
+    [4, 16, 25, 38].forEach(x => px(x, 34, 1, 12, wood));
+    px(8, 51, 14, 13, wood);
+    px(9, 52, 12, 9, glass);
+    px(7, 49, 16, 2, lit("#c9443f"));
+    px(27, 51, 7, 13, wood);
+    px(28, 52, 5, 5, glass);
+  };
+  const houseB = px => { // ตึกสามชั้น ระเบียงกระจกสี (shushabandi)
+    const frame = lit("#f1e6cd"), iron = lit("#3c3a4a");
+    px(59, 14, 27, 50, lit("#7fc0b4"));
+    px(83, 14, 3, 50, lit("#5f9f95"));
+    px(57, 11, 31, 3, frame);
+    px(59, 8, 27, 3, lit("#8f5a4a"));
+    if (snow) { px(59, 7, 27, 2, white); px(57, 10, 31, 1, white); }
+    [62, 70, 78].forEach(x => {
+      px(x, 17, 5, 11, frame); px(x + 1, 18, 3, 9, glass); px(x + 1, 22, 3, 1, frame);
+      px(x - 1, 27, 7, 1, iron);
+      for (let i = 0; i < 7; i += 2) px(x - 1 + i, 24, 1, 3, iron);
+      px(x - 1, 24, 7, 1, iron);
+    });
+    px(59, 31, 27, 16, frame);
+    const stained = ["#e0605a", "#f2c14b", "#5aa9e0", "#6cc08b"];
+    for (let i = 0; i < 6; i++) {
+      px(61 + i * 4, 33, 3, 3, dark ? mix(stained[i % 4], "#ffe9a0", 0.25) : lit(stained[i % 4]));
+      px(61 + i * 4, 37, 3, 5, glass);
+    }
+    px(59, 44, 27, 1, lit("#cdbd9c"));
+    for (let i = 0; i < 27; i += 3) px(59 + i, 49, 3, 3, lit(i % 2 ? "#f4e9d2" : "#3f8f86")); // กันสาดลายทาง
+    px(61, 52, 13, 10, wood); px(62, 53, 11, 8, glass);
+    px(77, 52, 7, 12, wood); px(78, 53, 5, 5, glass);
+  };
+  const houseC = px => { // บ้านสีชมพู มีเถาองุ่น
+    px(98, 28, 32, 36, lit("#e59c8c"));
+    px(127, 28, 3, 36, lit("#c67d70"));
+    px(96, 25, 36, 3, lit("#8f4f45"));
+    px(100, 22, 28, 3, lit("#a9604f"));
+    if (snow) { px(100, 21, 28, 2, white); px(96, 24, 36, 1, white); }
+    [102, 111, 120].forEach(x => { px(x, 31, 6, 9, lit("#f1e6cd")); px(x + 1, 32, 4, 7, glass); px(x + 3, 32, 1, 7, lit("#f1e6cd")); });
+    px(97, 43, 34, 2, lit("#c67d70"));
+    px(101, 49, 7, 15, wood); px(102, 50, 5, 6, glass);
+    px(112, 50, 14, 10, wood); px(113, 51, 12, 8, glass); px(118, 51, 1, 8, wood);
+    px(111, 60, 16, 2, lit("#8f4f45"));
+    const vine = snow ? lit("#9db8a4") : lit("#4f8f4f");
+    for (let x = 97; x < 131; x++) px(x, 41 + ((x * 7) % 3), 1, 2 + ((x * 5) % 4), vine);
+    if (!snow) for (let x = 99; x < 130; x += 7) px(x, 46, 2, 2, lit("#7a4a9a"));
+  };
+
+  // แถวบ้าน ซ้ำออกสองข้างเมื่อจอกว้าง
+  for (let k = -Math.ceil(ox / 131); k * 131 + ox < W; k++) {
+    const px = pen(ctx, ox + k * 131, G - 64);
+    [[90, 4, 34], [88, 8, 42], [89, 6, 38]].forEach(([x, w, y]) => px(x, y, w, 64 - y, lit(snow ? "#8fb0a4" : "#3f7350"))); // ต้นสน
+    houseA(px); houseB(px); houseC(px);
+  }
+
+  // ทางเท้า ถนน และลานหินด้านหน้า
+  const px = pen(ctx, 0, G - 64);
+  px(0, 64, W, 4, snow ? lit("#eaf5fb") : lit("#c9b79c"));
+  for (let x = 6; x < W; x += 12) px(x, 64, 1, 4, lit("#a8957b"));
+  px(0, 68, W, 22, "#2b2738");
+  px(0, 68, W, 1, "#4a4459");
+  for (let x = 2; x < W; x += 14) px(x, 79, 7, 1, "#cbb26a");
+  if (rain) for (let i = 0; i < W / 20; i++) px((i * 41 + 8) % W, i % 2 ? 72 : 84, 9, 1, "#5f7fa8");
+  const slab = snow ? lit("#e3eff6") : lit("#b7a68e"), joint = snow ? lit("#bfd2de") : lit("#97866f");
+  px(0, 90, W, H, slab);
+  px(0, 90, W, 2, snow ? white : lit("#d8c8ae"));
+  for (let y = 98, r = 0; y + G - 64 < H; y += 7, r++) {
+    px(0, y, W, 1, joint);
+    for (let x = (r % 2) * 6; x < W; x += 12) px(x, y - 6, 1, 6, joint);
+  }
+
+  // ป้ายรถเมล์
+  const p = pen(ctx, ox, G - 64);
+  p(48, 47, 1, 18, lit("#5b6270"));
+  p(45, 42, 7, 7, "#f4f7fa");
+  p(46, 43, 5, 5, "#2f6fd0");
+  p(47, 44, 3, 2, "#f4f7fa");
+
+  // เสาไฟ
+  const post = lit("#33303f");
+  p(94, 38, 1, 27, post); p(93, 64, 3, 1, post); p(92, 37, 5, 1, post);
+  p(93, 34, 3, 3, dark ? "#fff0b0" : lit("#dfe7ea")); p(93, 33, 3, 1, post);
+  if (dark) for (let y = 38; y < 68; y++) {
+    const half = 2 + (y - 38) * 0.42;
+    for (let x = Math.ceil(-half); x <= half; x++)
+      if ((x + y) % 2 === 0) p(94 + x, y, 1, 1, "rgba(255,216,115,.22)");
+  }
+  return c;
+}
+
+// ───────────── ส่วนที่เคลื่อนไหว ─────────────
+const LAUNDRY = [[41, "#f4f0e4", 3, 5], [45, "#e0605a", 4, 4], [50, "#7cb7e8", 3, 6], [54, "#f2c14b", 3, 4]];
+const COATS = ["#e07a5f", "#5b8fd6", "#8f6bc2", "#4fa383", "#d9a441"];
+
+function drawBus(x, route, moving, t) {
+  const { lit, dark, snow } = T, { G } = view;
+  const px = pen(screenCtx, Math.round(x) - 2, G - 64 + (moving && Math.floor(t * 6) % 2 ? -1 : 0));
+  // ป้ายเลขสายบนหลังคา
+  if (route) { px(23, 52, 15, 8, lit("#e8eef2")); px(24, 53, 13, 7, INK); }
+  [...route.slice(0, 3)].forEach((d, i) => (DIGIT_ROWS[d] || []).forEach((bits, r) => {
+    for (let b = 0; b < 3; b++) if (bits & (4 >> b)) px(25 + i * 4 + b, 54 + r, 1, 1, AMBER);
+  }));
+  px(3, 60, 36, 2, lit("#e8eef2"));
+  px(2, 62, 38, 13, lit("#2f86d6"));
+  px(2, 71, 38, 1, lit("#f4e3b8"));
+  [4, 11, 18, 25].forEach(wx => px(wx, 64, 6, 5, dark ? "#ffe08a" : "#bfe7f4"));
+  px(33, 64, 6, 7, dark ? "#ffe08a" : "#d8f2fa");
+  px(39, 72, 1, 2, "#fff2a8");
+  if (dark) { px(40, 72, 4, 2, "#8a7c4e"); px(44, 73, 3, 2, "#5c5344"); }
+  if (snow) px(3, 59, 20, 1, "#f4fbff");
+  const road = pen(screenCtx, Math.round(x) - 2, G - 64); // ล้อไม่กระดอนตามตัวถัง
+  [8, 30].forEach(wx => {
+    road(wx, 73, 5, 5, "#15121d");
+    const spin = moving ? Math.floor(t * 10) % 4 : 0;
+    road(wx + [2, 3, 2, 1][spin], 73 + [1, 2, 3, 2][spin], 1, 1, "#b8bfca");
+  });
+}
+
+const VEHICLES = {
+  minibus: { w: 24, draw(px, c) { // มาร์ชรุตกาสีเหลือง
+    px(1, 74, 21, 2, c("#ffe07a")); px(0, 76, 24, 9, c("#f0bf2f")); px(0, 82, 24, 1, c("#c98f1d"));
+    [2, 8, 14].forEach(x => px(x, 77, 5, 4, T.dark ? "#ffe08a" : "#cfeaf2")); px(20, 77, 3, 4, "#d8f2fa");
+  } },
+  car: { w: 18, draw(px, c, color) {
+    px(4, 77, 9, 1, c(color)); px(3, 78, 11, 3, c(color)); px(4, 78, 4, 3, T.dark ? "#ffe08a" : "#cfeaf2"); px(9, 78, 4, 3, T.dark ? "#ffe08a" : "#cfeaf2");
+    px(0, 81, 18, 5, c(color)); px(0, 84, 18, 1, mix(c(color), INK, 0.3));
+  } },
+  scooter: { w: 11, draw(px, c, color) {
+    px(0, 76, 5, 5, c(color)); px(4, 75, 3, 3, c("#f4f0e4")); px(4, 78, 3, 4, c("#4a5a8a")); px(1, 82, 9, 2, c("#e0504a")); px(8, 78, 1, 5, c("#e0504a"));
+  } },
+};
+let traffic = [], nextCar = 2;
+
+function drawTraffic(t, dt) {
+  const { W, G } = view;
+  if (t > nextCar) {
+    const kind = ["minibus", "car", "car", "scooter"][Math.floor(Math.random() * 4)];
+    traffic.push({ kind, x: -30, v: 26 + Math.random() * 16, color: COATS[Math.floor(Math.random() * COATS.length)] });
+    nextCar = t + 5 + Math.random() * 8;
+  }
+  traffic = traffic.filter(v => (v.x += v.v * dt) < W + 8);
+  for (const v of traffic) {
+    const spec = VEHICLES[v.kind], px = pen(screenCtx, Math.round(v.x), G - 64);
+    spec.draw(px, T.lit, v.color);
+    const wheels = v.kind === "scooter" ? [1, 7] : [3, spec.w - 7];
+    wheels.forEach(x => { px(x, 84, 4, 4, "#15121d"); px(x + 1 + Math.floor(t * 8 + x) % 2, 85, 1, 1, "#b8bfca"); });
+    if (T.dark) { px(spec.w, 82, 4, 2, "#8a7c4e"); px(spec.w + 4, 83, 3, 2, "#5c5344"); }
+  }
+}
+
+// รถเมล์ในฉากขับตามเวลาบนบอร์ด: ถึงป้ายพอดีตอนนับถอยหลังเป็นศูนย์
+// ถ้าคันถัดไปมาติดๆ กัน คันที่จอดอยู่จะออกก่อนเวลาเพื่อเปิดทาง
+const DRIVE_MS = 4000, CLEAR_MS = 4500, STOP_MS = CONFIG.BUS_STOP_SEC * 1000;
+let onRoad = []; // [{ route, arrive, leave }] เป็น ms เรียงตามเวลา
+const served = new Set();
+
+function drawBuses(now, t) {
+  const { W, ox } = view, home = ox + 2;
+  for (const b of state.buses) {
+    const eta = +b.eta, key = b.route + "@" + eta;
+    if (eta - now > DRIVE_MS + 2000 || now - eta >= STOP_MS || served.has(key)) continue;
+    served.add(key);
+    const prev = onRoad.at(-1);
+    if (prev && prev.leave > now) prev.leave = Math.max(now, prev.arrive + 1000, Math.min(prev.leave, eta - CLEAR_MS));
+    const arrive = Math.max(eta, prev ? prev.leave + CLEAR_MS : 0);
+    onRoad.push({ route: String(b.route), arrive, leave: Math.max(eta + STOP_MS, arrive + 2000) });
+  }
+  onRoad = onRoad.filter(b => now < b.leave + DRIVE_MS);
+
+  let parked = onRoad.length ? -1 : Infinity; // -1 = กำลังมา, 0 ขึ้นไป = จอดมาแล้วกี่วินาที
+  for (const b of onRoad) {
+    if (now < b.arrive) {
+      const u = (b.arrive - now) / DRIVE_MS;
+      if (u < 1 && !still.matches) drawBus(home - (ox + 50) * u * u, b.route, true, t);
+    } else if (now < b.leave) {
+      drawBus(home, b.route, false, t);
+      parked = (now - b.arrive) / 1000;
+    } else {
+      const u = (now - b.leave) / DRIVE_MS;
+      if (!still.matches) drawBus(home + (W - ox + 10) * u * u, b.route, true, t);
+      if (parked < 0) parked = CONFIG.BUS_STOP_SEC;
+    }
+  }
+  return parked;
+}
+
+// คนรอรถ: เดินมารอ แล้วขึ้นรถตอนรถจอด
+const rider = { since: -99, coat: 0, gone: false };
+function drawRider(t, parked) {
+  const { ox, G } = view;
+  if (rider.gone && parked === Infinity) { rider.gone = false; rider.since = t + 3; rider.coat++; }
+  if (rider.gone) return;
+  let x = Math.max(53, 97 - (t - rider.since) * 6), walking = x > 53;
+  if (t < rider.since) return;
+  if (parked !== Infinity && parked >= 0) {
+    x = 53 - Math.max(0, parked - 1) * 7; walking = parked > 1;
+    if (x < 34) { rider.gone = true; return; }
+  }
+  const px = pen(screenCtx, ox, G - 64), inks = { ...INKS, c: COATS[rider.coat % COATS.length] };
+  for (const k in inks) inks[k] = T.lit(inks[k]);
+  px.sprite(walking && Math.floor(t * 5) % 2 ? "person2" : "person", x, 56, inks);
+  if (T.rain) px.sprite("umbrella", x - 1, 51, inks);
+  if (T.snow) px(x + 1, 55, 3, 1, "#e0504a");
+}
+
+function drawFrame(now, t, dt) {
+  const { W, H, G, ox, head } = view, { bands, lit, phase, sky, dark, snow, rain } = T;
+  const ctx = screenCtx, px = pen(ctx), p = pen(ctx, ox, G - 64);
+  ctx.drawImage(layers.sky, 0, 0);
+
+  if (phase === "night" && sky === "clear") {
+    const span = G - hillHeight();
+    for (let i = 0; i < W / 2.6; i++) {
+      const on = (Math.floor(t * 1.5) + i * 7) % 11; // ดาวกะพริบ
+      if (on) px((i * 53) % W, (i * 29) % span, 1, 1, i % 3 ? "#8f9be0" : "#ffffff");
+    }
+  }
+  // เมฆลอย
+  const clouds = sky === "clear" ? (dark ? 0 : 2) : 7;
+  const cloud = mix("#ffffff", bands[1], phase === "night" ? 0.75 : sky === "clear" ? 0.15 : 0.4);
+  const belt = Math.max(14, G - hillHeight() - head);
+  for (let i = 0; i < clouds; i++) {
+    const big = i % 3 === 0 ? 8 : 0;
+    const x = ((i * 47 + 20 + t * (1.2 + (i % 3) * 0.7)) % (W + 40)) - 32;
+    const y = head + 4 + ((i * 17) % belt);
+    px(x + 4, y, 8 + big, 2, cloud);
+    px(x + 2, y + 2, 13 + big, 2, cloud);
+    px(x, y + 4, 18 + big, 2, cloud);
+  }
+  if (sky === "clear" && !dark) for (let i = 0; i < 3; i++) {
+    const x = ((t * 9 + i * 9) % (W + 160)) - 20;
+    px.sprite(Math.floor(t * 4 + i) % 2 ? "bird" : "bird2", x, head + 14 + i * 5 + Math.sin(t + i) * 2, { b: "#3b4568" });
+  }
+
+  ctx.drawImage(layers.hills, 0, 0);
+  // ไฟแดงยอดเสา และกระเช้า
+  if (Math.floor(t) % 2 === 0) px(ox + 46, G - Math.round(farHill(ox + 46)) - 23, 1, 1, "#ff5a4d");
+  const [x1, y1, x2, y2] = cableLine();
+  const ride = (Math.sin(t / 9) + 1) / 2, gx = x1 + (x2 - x1) * ride, gy = y1 + (y2 - y1) * ride;
+  px(gx, gy + 1, 1, 2, lit("#3d3a4c"));
+  px(gx - 2, gy + 3, 5, 4, lit("#e0504a"));
+  px(gx - 1, gy + 4, 3, 1, dark ? "#ffe08a" : "#d8f2fa");
+
+  ctx.drawImage(layers.street, 0, 0);
+
+  // ควันจากปล่องไฟ
+  if (phase !== "day" || snow) for (let i = 0; i < 4; i++) {
+    const u = (t * 0.35 + i / 4) % 1;
+    px(ox + 29 + Math.sin(u * 5 + i) * 2 + u * 5, G - 64 + 17 - u * 16, 2 + (u > 0.5), 2, mix(lit("#ffffff"), bands[2], 0.25 + u * 0.5));
+  }
+  // ราวตากผ้า เก็บตอนฝนหรือหิมะตก
+  for (let x = 38; x < 59; x++) p(x, 33 + Math.round(Math.sin(((x - 38) / 20) * Math.PI) * 2), 1, 1, lit("#4a4459"));
+  if (!rain && !snow) LAUNDRY.forEach(([x, color, w, h], i) => {
+    const sway = Math.round(Math.sin(t * 1.6 + i) * 0.7);
+    p(x, 35, w, 2, lit(color));
+    p(x + sway, 37, w, h - 2, lit(color));
+  });
+
+  const nap = Math.floor(t * 2) % 14;
+  p.sprite(nap === 3 ? "cat3" : nap > 9 && nap % 2 ? "cat2" : "cat", 41, 60);
+
+  // คนอยู่หลังรถ จึงวาดก่อนรถ โดยใช้สถานะรถจากเฟรมก่อนหน้า
+  drawRider(t, parkedFor);
+  parkedFor = drawBuses(now, t);
+  if (!still.matches) drawTraffic(t, dt);
+
+  if (rain) {
+    for (let i = 0; i < (W * H) / 190; i++) {
+      const v = 95 + (i % 4) * 18, y = (i * 47 + t * v) % (H + 6), x = (i * 67 + W * 4 - y * 0.18) % W;
+      px(x, y - 4, 1, 3 + (i % 2), i % 2 ? "#8fcaf5" : "#5d9fd6");
+    }
+    for (let i = 0; i < W / 9; i++) { // น้ำกระเซ็นบนถนน
+      const k = Math.floor(t * 7) + i * 13;
+      px((k * 31) % W, G + 5 + ((k * 7) % 20), 2, 1, "#8fcaf5");
+    }
+  }
+  if (snow) for (let i = 0; i < (W * H) / 260; i++) {
+    const s = i % 6 ? 1 : 2, y = (i * 37 + t * (8 + (i % 5) * 3)) % H;
+    px((i * 71 + Math.sin(t * 0.8 + i) * 4 + W) % W, y, s, s, "#ffffff");
+  }
+
+  // เปลี่ยนธีมแบบละลายเป็นเม็ดพิกเซล
+  if (fade) {
+    const left = 1 - (now - fade.start) / 500;
+    if (left <= 0 || still.matches) { fade = null; return; }
+    const f = fade.tmp.getContext("2d");
+    f.globalCompositeOperation = "source-over";
+    f.clearRect(0, 0, W, H);
+    f.drawImage(fade.from, 0, 0);
+    f.globalCompositeOperation = "destination-in";
+    f.fillStyle = f.createPattern(ditherTile(Math.ceil(left * 16)), "repeat");
+    f.fillRect(0, 0, W, H);
+    ctx.drawImage(fade.tmp, 0, 0);
+  }
+}
+let parkedFor = Infinity;
+
+function ditherTile(level) {
+  const c = makeCanvas(4, 4), px = pen(c.getContext("2d"));
+  BAYER.forEach((v, i) => { if (v < level) px(i & 3, i >> 2, 1, 1, "#000"); });
+  return c;
+}
+
+function startFade() {
+  const { W, H } = view, from = makeCanvas(W, H);
+  from.getContext("2d").drawImage(sceneEl, 0, 0);
+  fade = { from, tmp: makeCanvas(W, H), start: Date.now() };
+}
+
+// คำนวณขนาดฉากจากตำแหน่งบอร์ดจริง ถนนจึงอยู่เหนือบอร์ดพอดีทุกรุ่น
+function rebuildScene() {
+  const box = sceneEl.getBoundingClientRect(), ui = document.getElementById("ui");
+  if (!box.width || !box.height) return;
+  const PX = Math.max(3, Math.floor(Math.min(box.width, box.height * 0.6) / 131));
+  const W = Math.ceil(box.width / PX), H = Math.ceil(box.height / PX);
+  const wide = matchMedia("(orientation: landscape) and (max-height: 500px)").matches;
+  const board = document.getElementById("board").getBoundingClientRect();
+  const near = document.getElementById("near");
+  const header = (near.hidden || wide ? document.querySelector("header") : near).getBoundingClientRect();
+  const next = {
+    W, H, PX,
+    G: wide ? Math.floor(document.querySelector("footer").getBoundingClientRect().top / PX) - 18 : Math.floor((board.top - 3) / PX) - 28,
+    ox: wide ? 8 : Math.max(0, Math.floor((W - 131) / 2)),
+    head: Math.ceil(header.bottom / PX),
+    safeTop: Math.round(parseFloat(getComputedStyle(ui).paddingTop) / PX),
+  };
+  const th = currentTheme();
+  const same = Object.keys(next).every(k => next[k] === view[k]);
+  if (same && T && T.phase === th.phase && T.sky === th.sky) return;
+
+  if (T && W === view.W && H === view.H) startFade();
+  else {
+    sceneEl.width = W; sceneEl.height = H; fade = null;
+  }
+  Object.assign(view, next);
+  T = makeTheme(th);
+  layers = { sky: paintSky(), hills: paintHills(), street: paintStreet() };
+
+  const root = document.documentElement.style;
+  root.setProperty("--accent", T.accent);
+  root.setProperty("--sky", topColor());
+  document.querySelector("meta[name=theme-color]").content = topColor();
+  const icon = document.getElementById("icon").getContext("2d");
+  icon.clearRect(0, 0, 11, 11);
+  pen(icon).sprite(T.sky !== "clear" ? T.sky : T.phase === "night" ? "moon" : "sun", 0, 0);
+  const names = { clear: "Clear sky", cloudy: "Cloudy", rain: "Rain", snow: "Snow" };
+  document.getElementById("skyname").textContent = names[T.sky];
+  sceneEl.setAttribute("aria-label", `Pixel art street in Tbilisi, ${T.phase}, ${names[T.sky].toLowerCase()}`);
+  drawFrame(Date.now(), sceneTime, 0);
+}
+
+// 20 เฟรมต่อวินาที ได้จังหวะแบบเกม 8-bit และประหยัดแบต
+let lastFrame = 0, sceneTime = 0;
+function loop(ms) {
+  requestAnimationFrame(loop);
+  const gap = ms - lastFrame;
+  if (gap < (still.matches ? 1000 : 48) || !layers) return;
+  lastFrame = ms;
+  const dt = Math.min(gap / 1000, 0.1);
+  if (!still.matches) sceneTime += dt;
+  drawFrame(Date.now(), sceneTime, dt);
+}
+
+// ═════════════ หน้าจอข้อมูล ═════════════
+const $ = id => document.getElementById(id);
+const setText = (el, text) => { if (el.textContent !== text) el.textContent = text; };
+
+const metres = m => (m < 1000 ? `${Math.round(m)}m` : `${(m / 1000).toFixed(1)}km`);
+
+function renderInfo() {
+  const { stop } = state;
+  if (stop) {
+    const h1 = $("stop");
+    if (h1.textContent !== stop.name) {
+      h1.textContent = stop.name;
+      h1.className = "";
+      if (h1.scrollWidth > h1.clientWidth) h1.className = "long";
+    }
+    // ป้ายใกล้กันมักชื่อซ้ำกัน รหัสป้าย (ตรงกับที่ติดบนเสา) ช่วยแยกว่าเป็นป้ายไหน
+    setText($("dist"), [metres(stop.meters), stop.code && "#" + stop.code, !state.pos.gps && "No GPS"].filter(Boolean).join(" · "));
+  }
+  const demo = state.mode === "demo";
+  const temp = demo ? DEMO_TEMP[state.demo.phase] + DEMO_TEMP_SHIFT[state.demo.sky] : state.weather?.temp;
+  setText($("temp"), `${temp ?? "--"}°C`);
+  setText($("clock"), hhmm(new Date()));
+
+  // LIVE = เวลาจาก API จริง, DEMO (Fallback) = API ใช้ไม่ได้ พร้อมบอกสาเหตุบรรทัดล่าง
+  setText($("live"), !state.busReady ? "Loading" : state.live ? "LIVE" : demo ? "DEMO" : "DEMO (Fallback)");
+  $("live").className = state.busReady && state.live ? "on" : "";
+  setText($("note"), state.busReady && !state.live && !demo ? state.why
+    : state.weatherFailed && !demo ? "Weather offline"
+    : state.updated ? `Updated ${hhmm(state.updated)}` : "");
+}
+
+function renderStops() {
+  const box = $("stops"), { stops, stop } = state;
+  $("near").hidden = !stops.length;
+  $("credit").hidden = !stops.some(s => s.osm);
+  const ids = stops.map(s => s.id).join();
+  if (box.dataset.ids !== ids) {
+    box.dataset.ids = ids;
+    box.replaceChildren(...stops.map(s => {
+      const label = document.createElement("label");
+      label.innerHTML = '<input type="radio" name="stop"><span></span>';
+      label.firstChild.value = s.id;
+      return label;
+    }));
+  }
+  stops.forEach((s, i) => {
+    const [input, span] = box.children[i].children;
+    setText(span, metres(s.meters));
+    input.setAttribute("aria-label", `${s.name}${s.code ? " " + s.code : ""}, ${metres(s.meters)}`);
+    if (s.id === stop.id && !input.checked) {
+      input.checked = true;
+      const strip = $("strip"), tab = box.children[i];
+      strip.scrollTo({ left: tab.offsetLeft - strip.offsetLeft - (strip.clientWidth - tab.offsetWidth) / 2, behavior: still.matches ? "auto" : "smooth" });
+    }
+  });
+  const at = stops.findIndex(s => s.id === stop?.id);
+  $("prev").disabled = at <= 0;
+  $("next").disabled = at < 0 || at >= stops.length - 1;
+}
+
+function renderBoard() {
+  const now = Date.now(), board = $("board");
+  // ระหว่างโหลดป้ายใหม่ คงความสูงบอร์ดไว้ ฉากจะได้ไม่ขยับสองครั้ง
+  board.style.minHeight = state.busReady ? "" : `${board.offsetHeight}px`;
+  const list = state.buses.filter(b => now - b.eta < STOP_MS).slice(0, CONFIG.MAX_ROWS);
+  if (!list.length) {
+    if (!board.querySelector(".note")) board.innerHTML = '<li class="note"></li>';
+    setText(board.firstChild, state.busReady ? "No bus times right now" : "Loading buses");
+    return;
+  }
+  if (board.querySelector(".note")) board.replaceChildren();
+  while (board.children.length > list.length) board.lastChild.remove();
+  list.forEach((bus, i) => {
+    let li = board.children[i];
+    if (!li) {
+      li = document.createElement("li");
+      li.innerHTML = '<span class="route"></span><span class="dest"></span><span class="eta" role="timer"></span>';
+      board.append(li);
+    }
+    const [route, dest, eta] = li.children;
+    setText(route, String(bus.route));
+    route.style.setProperty("--chip", chipColor(bus.route));
+    setText(dest, bus.dest);
+    const sec = Math.ceil((bus.eta - now) / 1000), here = sec <= 0;
+    // ~ = เวลาตามตาราง ยังไม่มีสัญญาณจากรถจริง
+    const text = here ? "NOW" : `${bus.scheduled ? "~" : ""}${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, "0")}`;
+    if (eta.dataset.text !== text) {
+      eta.dataset.text = text;
+      eta.setAttribute("aria-label", here ? "Arriving now" : `${Math.floor(sec / 60)} min ${sec % 60} sec${bus.scheduled ? ", scheduled" : ""}`);
+      if (here) eta.textContent = text;
+      else eta.innerHTML = [...text].map(c => (/\d/.test(c) ? `<i>${c}</i>` : c)).join("");
+    }
+    li.className = here ? "here" : sec <= 120 ? "soon" : "";
+  });
+}
+
+// ═════════════ โหลดข้อมูล ═════════════
+let busRun = 0;
+async function loadBuses() {
+  if (!state.stop) return;
+  const run = ++busRun, demo = state.mode === "demo";
+  state.busAt = Date.now();
+  const { live, why, arrivals } = await fetchArrivals(state.stop.id, { demoSpeed: demo ? CONFIG.DEMO_SPEED : 0 });
+  if (run !== busRun) return; // สลับป้ายหรือโหมดไปแล้วระหว่างรอ
+  const now = Date.now(), old = live === state.live ? state.buses : [];
+  Object.assign(state, {
+    buses: mergeArrivals(old, arrivals, now), live, why, updated: new Date(now), busReady: true, busAt: now,
+  });
+  renderBoard(); renderInfo();
+}
+
+// API บอกเวลาเป็นนาทีเต็ม ค่าที่ได้จึงคลาดได้ถึง 60 วินาที ถ้าขยับไม่เกินนี้ให้นับถอยหลังต่อเนื่อง ไม่กระโดดทุกครั้งที่รีเฟรช
+function mergeArrivals(old, fresh, now) {
+  const pool = [...old];
+  const merged = fresh.map(bus => {
+    const i = pool.findIndex(o => o.route === bus.route && o.dest === bus.dest &&
+      (Math.abs(o.eta - bus.eta) <= 60000 || (state.live && o.eta <= now && bus.eta - now <= 90000)));
+    if (i < 0) return bus;
+    const { eta, gone } = pool.splice(i, 1)[0];
+    return { ...bus, eta, gone };
+  });
+  const passed = pool.filter(o => o.eta <= now && now - o.eta < 90000); // เพิ่งจอด จำไว้ไม่ให้โผล่ซ้ำ
+  return [...passed, ...merged].sort((a, b) => a.eta - b.eta);
+}
+
+// ใช้ทั้งตอนกดปุ่ม และตอนเดินไปใกล้ป้ายอื่นมากกว่า
+function selectStop(stop) {
+  if (state.stop?.id === stop.id) { state.stop = stop; return; }
+  if (T && state.stop) startFade();
+  Object.assign(state, { stop, buses: [], busReady: false });
+  onRoad = onRoad.filter(b => b.arrive <= Date.now()); // รถของป้ายเดิมออกไปเลย
+  onRoad.forEach(b => { b.leave = Math.min(b.leave, Date.now()); });
+  renderBoard();
+  loadBuses();
+}
+
+let stopRun = 0;
+async function refreshStops() {
+  const run = ++stopRun, stops = await stopsToShow(state.pos);
+  if (run !== stopRun) return;
+  state.stops = stops;
+  const same = stops.find(s => s.id === state.stop?.id);
+  // อยู่ที่ป้ายเดิมถ้าผู้ใช้เลือกเอง หรือป้ายใหม่ใกล้กว่าไม่ถึง 30 เมตร (GPS แกว่งแล้วจอไม่สลับไปมา)
+  const stay = same && (state.picked || same.meters - stops[0].meters < 30);
+  if (!same) state.picked = false;
+  selectStop(stay ? same : stops[0]);
+  renderInfo(); renderStops(); rebuildScene();
+}
+
+async function loadWeather() {
+  const pos = state.pos;
+  if (!pos) return;
+  const got = await fetchWeather(pos);
+  if (pos !== state.pos) return; // ย้ายตำแหน่งระหว่างรอ
+  state.weather = got?.data ?? null;
+  state.weatherFailed = !got;
+  renderInfo(); rebuildScene();
+}
+
+function usePosition(pos) {
+  const last = state.pos;
+  if (last && last.gps === pos.gps && distanceM(last, pos) < CONFIG.MOVE_M) return;
+  state.pos = pos;
+  refreshStops(); loadWeather();
+}
+
+// ติดตาม GPS ต่อเนื่องเฉพาะตอนเปิดจออยู่
+const CENTER_POS = { ...CONFIG.CENTER, gps: false };
+let watchId = null, hiddenAt = 0;
+function startGPS() {
+  if (!state.pos) setTimeout(() => { if (!state.pos) usePosition(CENTER_POS); }, CONFIG.FALLBACK_AFTER_MS);
+  if (!navigator.geolocation || watchId !== null) return;
+  watchId = navigator.geolocation.watchPosition(
+    ({ coords }) => {
+      const pos = { lat: coords.latitude, lon: coords.longitude, gps: true };
+      usePosition(distanceM(pos, CONFIG.CENTER) <= CONFIG.MAX_KM_FROM_CENTER * 1000 ? pos : CENTER_POS);
+    },
+    () => { if (!state.pos) usePosition(CENTER_POS); }, // ไม่ได้รับสิทธิ์ หรือหาตำแหน่งไม่ได้
+    { enableHighAccuracy: true, timeout: 15000, maximumAge: 15000 }
+  );
+}
+function stopGPS() {
+  if (watchId !== null) navigator.geolocation.clearWatch(watchId);
+  watchId = null;
+}
+
+let weatherAt = 0;
+function tick() {
+  const now = Date.now();
+  renderInfo(); renderBoard(); rebuildScene();
+  // รถออกจากป้ายแล้ว หรือครบรอบ ดึงรายการใหม่
+  const left = state.buses.filter(b => !b.gone && now - b.eta >= STOP_MS);
+  left.forEach(b => { b.gone = true; });
+  if (state.stop && (left.length || now - state.busAt > CONFIG.BUS_REFRESH_SEC * 1000)) loadBuses();
+  // ถามทุกนาที แต่ fetchWeather จะยิง API จริงเมื่อ cache เกิน 10 นาทีเท่านั้น
+  if (now - weatherAt > 60000) { weatherAt = now; loadWeather(); }
+}
+
+// ═════════════ ปุ่ม ═════════════
+function pickStop(stop) {
+  if (!stop) return;
+  state.picked = true;
+  selectStop(stop);
+  renderInfo(); renderStops(); rebuildScene();
+}
+$("stops").addEventListener("change", e => pickStop(state.stops.find(s => s.id === e.target.value)));
+const step = by => pickStop(state.stops[state.stops.findIndex(s => s.id === state.stop.id) + by]);
+$("prev").addEventListener("click", () => step(-1));
+$("next").addEventListener("click", () => step(1));
+
+$("mode").addEventListener("change", e => {
+  if (e.target.value === "demo") state.demo = { ...currentTheme() }; // เริ่มจากธีมที่เห็นอยู่
+  state.mode = e.target.value;
+  const demo = state.mode === "demo";
+  $("demo").hidden = !demo;
+  document.body.classList.toggle("is-demo", demo);
+  if (demo) for (const k of ["phase", "sky"]) $("demo").elements[k].value = state.demo[k];
+  Object.assign(state, { buses: [], busReady: false });
+  loadBuses(); renderInfo(); rebuildScene();
+});
+$("demo").addEventListener("change", e => {
+  state.demo = { ...state.demo, [e.target.name]: e.target.value };
+  renderInfo(); rebuildScene();
+});
+$("demo").addEventListener("submit", e => e.preventDefault());
+
+// ═════════════ เริ่มทำงาน ═════════════
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) { hiddenAt = Date.now(); stopGPS(); return; }
+  if (Date.now() - hiddenAt > 120000) state.picked = false; // หายไปนาน กลับมาเริ่มที่ป้ายใกล้สุด
+  tick(); startGPS();
+});
+const watcher = new ResizeObserver(rebuildScene);
+[sceneEl, $("board"), $("near"), document.querySelector("header")].forEach(el => watcher.observe(el));
+
+// เปิดมาเห็นรถกำลังจะออกจากป้ายเหมือนภาพใน widget (ไม่มีเลขสาย เพราะไม่ใช่รถบนบอร์ด)
+onRoad = [{ route: "", arrive: Date.now() - 4000, leave: Date.now() + 4000 }];
+rider.gone = true;
+
+renderInfo(); rebuildScene();
+requestAnimationFrame(loop);
+startGPS();
+weatherAt = Date.now();
+setInterval(tick, 1000);
+}
+</script>
+</body>
+</html>
