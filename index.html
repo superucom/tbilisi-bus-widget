@@ -6,17 +6,20 @@
 <script>
 // ═════════════ CONFIG: แก้ค่าทั้งหมดที่นี่ ═════════════
 const CONFIG = {
-  // ── API รถเมล์จริงของทบิลิซิ (TTC, ไม่เป็นทางการ) ──
+  // ── เวลารถจริง: ข้อมูลของ TTC ผ่าน mytbilisi.ge (เว็บอิสระ ใช้โดยได้รับอนุญาตจากเจ้าของ) ใส่ "" = ไม่ใช้ ──
+  CITY_ARRIVALS_URL: "https://mytbilisi.ge/api/transport/arrivals?stop={stopId}&lang={locale}",
+
+  // ── ทางเลือก: เรียก API ของ TTC ตรง ต้องมีคีย์จาก TTC ──
   TRANSIT_API_BASE: "https://transit.ttc.com.ge/pis-gateway/api",
   TRANSIT_PATHS: {         // ถ้า TTC เปลี่ยน path ให้แก้ตรงนี้ที่เดียว
     stops:    "/v2/stops?locale={locale}",
     arrivals: "/v2/stops/{stopId}/arrival-times?locale={locale}&ignoreScheduledArrivalTimes=false",
   },
   TRANSIT_LOCALE: "en",    // "en" หรือ "ka"
-  TRANSIT_API_KEY: "",     // ส่งเป็น header X-Api-Key ถ้า API ต้องการ
+  TRANSIT_API_KEY: "",     // ถ้ามีจะลอง TTC ก่อน (ส่งเป็น header X-Api-Key) ห้ามใส่ในหน้าเว็บที่คนอื่นเปิดได้
 
-  // เบราว์เซอร์เรียก API ข้ามโดเมนไม่ได้ถ้า API ไม่อนุญาต (CORS) ใส่ proxy ของคุณเองได้ที่นี่
-  // เช่น "https://my-proxy.example/?url=" (URL จริงจะถูกต่อท้ายแบบ encode) เว้นว่าง = เรียกตรง
+  // ที่อยู่ Cloudflare Worker ของคุณ เช่น "https://bus.ชื่อคุณ.workers.dev" (โค้ดอยู่ใน ttc-proxy-worker.js)
+  // ต้องมี เพราะเบราว์เซอร์อ่านข้อมูลข้ามเว็บตรงๆ ไม่ได้ (CORS) เว้นว่าง = DEMO
   CORS_PROXY_URL: "",
 
   // ── ป้ายใกล้เคียง ──
@@ -131,6 +134,10 @@ label input:focus-visible + span { outline: 3px solid var(--green); outline-offs
 
 #demo { grid-area: demo; margin-top: 15px; }
 #demo[hidden] { display: none; }
+#places { overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: none; }
+#places::-webkit-scrollbar { display: none; }
+#places label { flex: none; }
+#places span { padding: 0 14px; white-space: nowrap; }
 #demo fieldset + fieldset { border-top: 3px solid var(--accent); }
 
 footer { grid-area: foot; margin-top: 15px !important; display: flex; align-items: center; justify-content: space-between; gap: 12px; }
@@ -141,9 +148,9 @@ footer label span { min-width: 76px; }
 #live.on { color: var(--green); }
 
 /* จอเตี้ย (Safari ที่ยังมีแถบที่อยู่, iPhone SE) ลดแถวเพื่อให้เห็นฉาก */
-@media (max-height: 700px) { .is-demo #board li:nth-child(n+4) { display: none; } }
+@media (max-height: 900px) { .is-demo #board li:nth-child(n+3) { display: none; } }
 @media (max-height: 600px) {
-  #board li:nth-child(n+4), .is-demo #board li:nth-child(n+3) { display: none; }
+  #board li:nth-child(n+4), .is-demo #board li:nth-child(n+2) { display: none; }
 }
 @media (max-width: 350px) { header .plate { padding-inline: 9px; } header { gap: 6px; } header p { font-size: 18px; } footer label span { min-width: 64px; } }
 /* แนวนอน: บอร์ดไปอยู่ขวาแบบเดียวกับ widget */
@@ -180,6 +187,7 @@ footer label span { min-width: 76px; }
     <div id="strip">
       <fieldset id="stops"></fieldset>
       <a id="credit" href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">Stops © OpenStreetMap</a>
+      <a id="via" href="https://mytbilisi.ge/transport" target="_blank" rel="noopener" hidden>Buses via mytbilisi.ge</a>
     </div>
     <button type="button" id="next" aria-label="Farther stop">&gt;</button>
   </nav>
@@ -201,6 +209,7 @@ footer label span { min-width: 76px; }
       <label><input type="radio" name="sky" value="rain"><span>Rain</span></label>
       <label><input type="radio" name="sky" value="snow"><span>Snow</span></label>
     </fieldset>
+    <fieldset id="places"><legend class="sr">Place</legend></fieldset>
   </form>
 
   <footer class="plate">
@@ -227,7 +236,11 @@ async function getJSON(url, headers = {}) {
   if (!res.ok) throw httpError(res.status);
   return res.json().catch(() => { throw new Error("API format changed"); });
 }
-const viaProxy = url => CONFIG.CORS_PROXY_URL ? CONFIG.CORS_PROXY_URL + encodeURIComponent(url) : url;
+const pause = ms => new Promise(done => setTimeout(done, ms));
+const viaProxy = url => {
+  const proxy = CONFIG.CORS_PROXY_URL.trim();
+  return !proxy ? url : (proxy.includes("?") ? proxy : proxy.replace(/\/*$/, "/?url=")) + encodeURIComponent(url);
+};
 const store = { // โหมดส่วนตัวอาจห้ามใช้ localStorage แอปต้องทำงานต่อได้
   get(key) { try { return JSON.parse(localStorage.getItem(key)); } catch { return null; } },
   set(key, value) { try { localStorage.setItem(key, JSON.stringify(value)); } catch { /* ไม่เก็บก็ได้ */ } },
@@ -308,8 +321,11 @@ function haversineM(lat1, lon1, lat2, lon2) {
 }
 const distanceM = (a, b) => haversineM(a.lat, a.lon, b.lat, b.lon);
 
-const httpError = status => Object.assign(
-  new Error(status === 401 ? "API key needed" : status === 403 ? "API refused (403)" : "API error " + status), { status });
+// TTC ตอบ 400 เมื่อไม่ส่งคีย์ และ 401 เมื่อคีย์ผิด (ทดสอบบน iPhone เมื่อ 30 ธ.ค. 2026)
+const httpError = status => Object.assign(new Error(
+  status === 400 && !CONFIG.TRANSIT_API_KEY ? "API key needed" :
+  status === 401 ? "API key rejected" :
+  status === 403 ? "API refused (403)" : "API error " + status), { status });
 
 // ถ้าบริการไหนล่ม พัก 1 นาทีก่อนลองใหม่ ระหว่างนั้นใช้ข้อมูลสำรองทันที ไม่ต้องรอ timeout ทุกครั้ง
 const resting = {};
@@ -325,6 +341,8 @@ async function guarded(service, job) {
 }
 
 function fetchTransit(path, params = {}) {
+  // ไม่มีคีย์ TTC ปฏิเสธแน่นอน ข้ามไปเลย ไม่ต้องรอ (ยกเว้นปิด mytbilisi.ge แล้วเก็บคีย์ไว้ใน proxy)
+  if (!CONFIG.TRANSIT_API_KEY && (CONFIG.CITY_ARRIVALS_URL || !CONFIG.CORS_PROXY_URL)) throw new Error("API key needed");
   const values = { locale: CONFIG.TRANSIT_LOCALE, ...params };
   const url = CONFIG.TRANSIT_API_BASE + path.replace(/\{(\w+)\}/g, (_, k) => encodeURIComponent(values[k]).replace(/%3A/g, ":"));
   const headers = CONFIG.TRANSIT_API_KEY ? { "X-Api-Key": CONFIG.TRANSIT_API_KEY } : {};
@@ -396,26 +414,72 @@ async function stopsToShow({ lat, lon }) {
   return (wider.length ? wider : byDistance(SAMPLE_STOPS, lat, lon)).slice(0, 5);
 }
 
+async function arrivalsFromTransit(stopId) {
+  return { at: Date.now(), arrivals: parseArrivals(await guarded("ttc", () => fetchTransit(CONFIG.TRANSIT_PATHS.arrivals, { stopId }))) };
+}
+
+// ข้อมูลของ TTC ที่ mytbilisi.ge ดึงมาแสดง แปลงเป็นรูปแบบเดียวกับ TTC
+// เซิร์ฟเวอร์ตอบ 503 เป็นช่วงสั้นๆ อยู่บ่อย (วัดได้ราว 1 ใน 5) จึงลองซ้ำก่อน แล้วค่อยใช้คำตอบล่าสุดที่ยังไม่เก่า
+const CITY_MAX_AGE_MS = 5 * 60000;
+const lastCity = {};
+async function askCity(url) {
+  for (let retries = 2; ; retries--) {
+    try {
+      return await getJSON(viaProxy(url));
+    } catch (e) {
+      if (!e.status) throw e;
+      if (e.status < 500 || !retries) throw Object.assign(new Error(e.status === 403 ? "Access refused (403)" : "Arrivals error " + e.status), { status: e.status });
+      await pause(1200);
+    }
+  }
+}
+async function arrivalsFromCity(stopId) {
+  if (!CONFIG.CORS_PROXY_URL) throw new Error("Proxy needed");
+  const url = CONFIG.CITY_ARRIVALS_URL.replace("{stopId}", encodeURIComponent(stopId)).replace("{locale}", CONFIG.TRANSIT_LOCALE);
+  const age = d => Date.now() - (Date.parse(d.updatedAt) || Date.now());
+  let data;
+  try {
+    data = await guarded("city", () => askCity(url));
+  } catch (e) {
+    data = lastCity[stopId];
+    if (!data || age(data) > CITY_MAX_AGE_MS) throw e;
+  }
+  if (!data || !Array.isArray(data.arrivals)) throw new Error("API format changed");
+  if (!data.stop) throw new Error("Stop not found"); // ไม่รู้จักป้ายนี้ ต่างจากป้ายที่ไม่มีรถ
+  if (age(data) > CITY_MAX_AGE_MS) throw new Error("Arrivals out of date");
+  lastCity[stopId] = data;
+  const at = Date.now() - age(data);
+  return { at, arrivals: parseArrivals(data.arrivals.map(a => ({
+    vehicleMode: String(a.kind || "bus").toUpperCase(), shortName: a.route, headsign: a.headsign,
+    realtime: a.realtime, realtimeArrivalMinutes: a.minutes, scheduledArrivalMinutes: a.minutes,
+  })), at) };
+}
+
 // เวลารถของป้ายหนึ่ง: ลอง API จริงก่อน ไม่สำเร็จจึงใช้ข้อมูลจำลอง ไม่มีทาง throw
 // คืนค่า { live, why, arrivals: [{ route, dest, eta: Date, scheduled }] }
 async function fetchArrivals(stopId, { demoSpeed = 0 } = {}) {
   let why = "";
   if (!demoSpeed) {
-    try {
-      if (stopId.startsWith("osm:")) throw new Error("Stop has no TTC ID");
-      const data = await guarded("ttc", () => fetchTransit(CONFIG.TRANSIT_PATHS.arrivals, { stopId }));
-      return { live: true, why, arrivals: parseArrivals(data) };
-    } catch (e) {
-      why = e.message;
-      console.log("Arrivals: " + why);
+    const sources = [];
+    if (stopId.startsWith("osm:")) why = "Stop has no TTC ID";
+    else {
+      if (CONFIG.TRANSIT_API_KEY || !CONFIG.CITY_ARRIVALS_URL) sources.push(arrivalsFromTransit);
+      if (CONFIG.CITY_ARRIVALS_URL) sources.push(arrivalsFromCity);
+    }
+    for (const source of sources) {
+      try {
+        return { live: true, why: "", ...await source(stopId) };
+      } catch (e) {
+        why = why || e.message;
+        console.log("Arrivals: " + e.message);
+      }
     }
   }
   return { live: false, why, arrivals: mockArrivals(stopId, demoSpeed || 1) };
 }
 
-function parseArrivals(data) {
+function parseArrivals(data, now = Date.now()) {
   if (!Array.isArray(data)) throw new Error("API format changed");
-  const now = Date.now();
   const list = data
     .filter(a => (a.vehicleMode || a.mode || "BUS") === "BUS")
     .map(a => {
@@ -447,6 +511,549 @@ function mockArrivals(stopId, speed) {
     return { route: line.route, dest: line.dest, scheduled: false, eta: new Date(eta) };
   }).sort((a, b) => a.eta - b.eta);
 }
+
+
+// ═════════════ ฉากตามสถานที่ (โค้ดชุดเดียวกันทั้งเว็บและ widget) ═════════════
+// [ฉาก, lat, lon, รัศมีเมตร] ป้ายที่อยู่ในรัศมีจะได้ฉากของสถานที่นั้น พิกัดจากข้อมูลแผนที่ Overture / OpenStreetMap
+const LANDMARKS = [
+  ["freedom", 41.6937, 44.8015, 330], ["rustaveli", 41.6969, 44.7985, 330], ["rustaveli", 41.7008, 44.7959, 330],
+  ["bridge", 41.6930, 44.8083, 380], ["baths", 41.6877, 44.8111, 420], ["sameba", 41.6975, 44.8166, 480],
+  ["station", 41.7211, 44.7979, 420], ["stadium", 41.7230, 44.7898, 380], ["wheel", 41.6940, 44.7840, 750],
+  ["park", 41.7090, 44.7485, 700], ["park", 41.7117, 44.7716, 330], ["park", 41.7881, 44.7501, 330],
+  ["lake", 41.7439, 44.7345, 950], ["lake", 41.7004, 44.7544, 500], ["lake", 41.7371, 44.8570, 1300], ["lake", 41.7649, 44.8386, 900],
+  ["chronicle", 41.7704, 44.8104, 800], ["airport", 41.6692, 44.9560, 1600],
+  ["mall", 41.8166, 44.7726, 450], ["mall", 41.6899, 44.8983, 500], ["mtskheta", 41.8422, 44.7209, 1500],
+];
+// แผนที่ย่านของทบิลิซิ ช่องละราว 670 ม. แยกจากขนาดและจำนวนชั้นของอาคารจริง 199,456 หลัง
+// o เมืองเก่า, m ตึกใหม่, b แฟลต, h บ้านมีสวน, . ชานเมือง  (แถวบนสุด lat 41.882, ซ้ายสุด lon 44.65)
+const DISTRICTS = [
+  "", "", "........h", "..........h",
+  "", "........h", "........hh", "......h",
+  ".............hbhh", "............hbhhhhhhhhh", "...............bhhhhhhh", "...............bh.hhbbh.h.h",
+  "...............hh.hhhbbbh", ".............hbh.hhhhbbbhh.............hh", "..........hbbbbbhbhbbbb.................h", ".........hhbbbbhbbbhbbbh................hh",
+  "..........hhhhhbbbbbbbbbhh...............h", "........hhhhhhhbbbhbbbhhhhh...............h", ".........hhhhhhhbbhhbbh...................b", "...........hhhhbhbhh...h",
+  "hhh..........hbbhhh", "....h........bbbhhh", "h....hhhh...b.bbbbh", "......hbhh..hbbbhbhh.bb................h",
+  ".......bbmbbhhbbbbhhhhhhh..............h", "........mmmmmbmmbmbhhhhhh", "......bbmmmmmmmmmhhhh..bb", "......bbmbhbbmmmmhhbhh......b.........b",
+  "........bbhmmmmmhooooh.bh..hbhhh..........hh", "......hhhhhm.hhmoooooo.bbb.bbbbh..h", ".....hhh......bhhooooohhhbbbbbhh.bbh.......b", "....hhh..........hoooohhhhbhbbhhhhhhh.bbbhhhb",
+  "....hh.......hhh.hhhohbhhhbbbbbhhhhhhhhhhhbhh", ".....h........h.....bbhbhbbbhbbbh...hh.hhhh", ".........hh..h.....hhbhbbbhhbhhhhhh...h..hh", "...........hhhhh.....b...b.hbbbhbh",
+  "......hh...hhhh..............bbhbhh", ".....hh.....hh.............b..hhh..........h", "......h....hhhh................hb.........hhh", "......................h..hh...bhbhh......hhhh",
+  ".....................hb.........hhh........h", "...........................b....hh", "...................bh............h....hh", "...........h.....h...............h....hhh",
+  ".......h..hh.....h.............hb..h...hh..bb", "........h.......h..............h........h...b", ".......................................hhhh",
+];
+const DISTRICT_SCENE = { o: "old", m: "modern", b: "blocks", h: "houses" };
+
+function placeOf(stop) {
+  const [near] = LANDMARKS.map(([key, lat, lon, r]) => ({ key, d: haversineM(stop.lat, stop.lon, lat, lon) / r })).sort((a, b) => a.d - b.d);
+  const row = DISTRICTS[Math.floor((41.882 - stop.lat) / 0.006)] || "";
+  const zone = DISTRICT_SCENE[row[Math.floor((stop.lon - 44.65) / 0.008)]] || "country";
+  return { place: near.d <= 1 ? near.key : zone, zone, seed: hash(stop.id) % 997 };
+}
+
+// เลขสุ่มแบบคงที่: ป้ายเดิมได้ฉากเดิมเสมอ
+const scatter = (i, seed, n) => Math.floor(Math.abs(Math.sin(i * 12.9898 + seed * 78.233) * 43758.5453) % 1 * n);
+
+// ── ชิ้นส่วน ──
+const shift = (px, dx, dy = 0) => (x, y, w, h, color) => px(x + dx, y + dy, w, h, color);
+const grid = (px, x, y, cols, rows, dx, dy, w, h, color) => {
+  for (let r = 0; r < rows; r++) for (let i = 0; i < cols; i++) px(x + i * dx, y + r * dy, w, h, typeof color === "function" ? color(i, r) : color);
+};
+const dome = (px, cx, y, r, color, h = r) => {
+  for (let i = 0; i < h; i++) { const half = Math.round(Math.sqrt(1 - ((i + 0.5) / h) ** 2) * r); px(cx - half, y - 1 - i, half * 2 + 1, 1, color); }
+};
+const cone = (px, cx, y, half, h, color) => {
+  for (let i = 0; i < h; i++) { const w = Math.round(half * (1 - i / h)); px(cx - w, y - 1 - i, w * 2 + 1, 1, color); }
+};
+const cross = (px, cx, y, color) => { px(cx, y - 5, 1, 5, color); px(cx - 1, y - 4, 3, 1, color); };
+const leaf = (c, color) => c.lit(c.snow ? "#a9c4b8" : color);
+const tree = (px, c, x, y, r, color = "#4f8f4f") => {
+  px(x - 1, y - r - 2, 2, r + 2, c.lit("#6b4a33"));
+  const mid = y - r - 3;
+  dome(px, x, mid + 1, r, leaf(c, color));
+  for (let i = 0; i < r - 1; i++) { const half = Math.round(Math.sqrt(1 - ((i + 0.5) / r) ** 2) * r); px(x - half, mid + 1 + i, half * 2 + 1, 1, mix(leaf(c, color), INK, 0.14)); }
+  if (c.snow) dome(px, x, mid - r + 4, r - 2, c.white, 3);
+};
+const cypress = (px, c, x, y, h) => [[0, 2, 0], [-1, 4, 0.15], [-2, 6, 0.45]].forEach(([dx, w, from]) => px(x + dx, y - h * (1 - from), w, h * (1 - from), leaf(c, "#3f7350")));
+const flag = (px, c, x, y, t) => { // ธงชาติจอร์เจีย
+  px(x - 1, y - 1, 1, 12, c.lit("#8a8f98"));
+  for (let i = 0; i < 9; i++) {
+    const dy = Math.round(Math.sin(t * 4 - i * 0.8) * 0.8);
+    px(x + i, y + dy, 1, 6, c.lit("#ffffff"));
+    px(x + i, y + dy + (i === 4 ? 0 : 2), 1, i === 4 ? 6 : 1, c.lit("#e0302f"));
+  }
+};
+const water = (px, c, y, h) => {
+  const deep = c.lit(c.snow ? "#6f9db8" : "#3f86ad");
+  px(-150, y, 480, h, deep); px(-150, y, 480, 1, mix(deep, "#ffffff", 0.35));
+};
+const ripples = (px, c, y, h, t) => {
+  const shine = mix(c.lit("#8fd0e6"), "#ffffff", c.dark ? 0.1 : 0.3);
+  for (let i = 0; i < 34; i++) px((i * 47 + Math.floor(t * 1.5 + i * 0.37) * 5) % 300 - 80, y + 2 + (i * 5) % (h - 3), 3 + i % 3, 1, shine);
+};
+const steam = (px, c, x, y, t, k = 0) => {
+  for (let i = 0; i < 4; i++) {
+    const u = (t * 0.35 + i / 4 + k * 0.17) % 1;
+    px(x + Math.sin(u * 5 + i + k) * 2 + u * 5, y - u * 16, 2 + (u > 0.5), 2, mix(c.lit("#ffffff"), c.far, 0.25 + u * 0.5));
+  }
+};
+const church = (px, c, cx, y, stone, roof) => { // โบสถ์จอร์เจีย กว้าง 25 สูง 34
+  const shade = mix(stone, INK, 0.2);
+  px(cx - 12, y - 11, 25, 11, stone); px(cx - 8, y - 16, 17, 6, stone); px(cx + 9, y - 11, 4, 11, shade);
+  px(cx - 13, y - 13, 27, 2, roof); px(cx - 9, y - 18, 19, 2, roof);
+  px(cx - 4, y - 25, 9, 8, stone); px(cx + 3, y - 25, 2, 8, shade);
+  [-2, 0, 2].forEach(d => px(cx + d, y - 23, 1, 4, c.dark ? c.glass : shade));
+  cone(px, cx, y - 25, 5, 8, roof); cross(px, cx, y - 32, c.lit("#e9c25a"));
+  px(cx - 2, y - 7, 5, 7, shade); px(cx - 1, y - 8, 3, 1, shade); px(cx - 9, y - 7, 2, 3, c.dark ? c.glass : shade); px(cx + 6, y - 7, 2, 3, c.dark ? c.glass : shade);
+};
+
+// ── บ้านในเมืองเก่า ขอบซ้ายของแต่ละหลังอยู่ที่ x = 0 ──
+const OLD_WALLS = [["#efbf8f", "#d79c6d"], ["#e59c8c", "#c67d70"], ["#7fc0b4", "#5f9f95"], ["#e8d08e", "#cbb06a"], ["#a9bfe0", "#8aa1c6"], ["#d9b3cf", "#bb92b0"]];
+const OLD_HOUSES = [
+  { w: 37, chimney: 26, paint(px, c, [wall, shade]) { // ระเบียงไม้ฉลุ
+    const { lit, glass, white, snow } = c, wood = lit("#7d4a2c"), beam = lit("#a96a3f");
+    px(2, 31, 33, 33, lit(wall)); px(32, 31, 3, 33, lit(shade));
+    px(0, 28, 37, 3, lit("#b9533c")); px(2, 25, 33, 3, lit("#cf6a4c")); px(25, 20, 4, 6, lit("#9b4a37"));
+    if (snow) { px(2, 24, 33, 2, white); px(0, 27, 37, 1, white); px(25, 19, 4, 1, white); }
+    [6, 15, 24].forEach(x => { px(x, 35, 6, 9, wood); px(x + 1, 36, 4, 8, glass); px(x + 3, 36, 1, 8, wood); });
+    px(1, 33, 35, 1, wood); px(1, 46, 35, 2, wood); px(1, 41, 35, 1, beam);
+    for (let x = 1; x <= 35; x += 2) px(x, 42, 1, 4, beam);
+    [1, 13, 22, 35].forEach(x => px(x, 34, 1, 12, wood));
+    px(5, 51, 14, 13, wood); px(6, 52, 12, 9, glass); px(4, 49, 16, 2, lit("#c9443f"));
+    px(24, 51, 7, 13, wood); px(25, 52, 5, 5, glass);
+  } },
+  { w: 31, paint(px, c, [wall, shade]) { // ตึกสามชั้น ระเบียงกระจกสี (shushabandi)
+    const { lit, glass, white, snow, dark } = c, frame = lit("#f1e6cd"), iron = lit("#3c3a4a"), wood = lit("#7d4a2c");
+    px(2, 14, 27, 50, lit(wall)); px(26, 14, 3, 50, lit(shade));
+    px(0, 11, 31, 3, frame); px(2, 8, 27, 3, lit("#8f5a4a"));
+    if (snow) { px(2, 7, 27, 2, white); px(0, 10, 31, 1, white); }
+    [5, 13, 21].forEach(x => {
+      px(x, 17, 5, 11, frame); px(x + 1, 18, 3, 9, glass); px(x + 1, 22, 3, 1, frame);
+      px(x - 1, 27, 7, 1, iron); px(x - 1, 24, 7, 1, iron);
+      for (let i = 0; i < 7; i += 2) px(x - 1 + i, 24, 1, 3, iron);
+    });
+    px(2, 31, 27, 16, frame);
+    ["#e0605a", "#f2c14b", "#5aa9e0", "#6cc08b", "#e0605a", "#f2c14b"].forEach((s, i) => {
+      px(4 + i * 4, 33, 3, 3, dark ? mix(s, "#ffe9a0", 0.25) : lit(s)); px(4 + i * 4, 37, 3, 5, glass);
+    });
+    px(2, 44, 27, 1, lit("#cdbd9c"));
+    for (let i = 0; i < 27; i += 3) px(2 + i, 49, 3, 3, lit(i % 2 ? "#f4e9d2" : "#3f8f86"));
+    px(4, 52, 13, 10, wood); px(5, 53, 11, 8, glass); px(20, 52, 7, 12, wood); px(21, 53, 5, 5, glass);
+  } },
+  { w: 36, paint(px, c, [wall, shade]) { // เถาองุ่นเหนือประตู
+    const { lit, glass, white, snow } = c, wood = lit("#7d4a2c"), frame = lit("#f1e6cd");
+    px(2, 28, 32, 36, lit(wall)); px(31, 28, 3, 36, lit(shade));
+    px(0, 25, 36, 3, lit("#8f4f45")); px(4, 22, 28, 3, lit("#a9604f"));
+    if (snow) { px(4, 21, 28, 2, white); px(0, 24, 36, 1, white); }
+    [6, 15, 24].forEach(x => { px(x, 31, 6, 9, frame); px(x + 1, 32, 4, 7, glass); px(x + 3, 32, 1, 7, frame); });
+    px(1, 43, 34, 2, lit(shade));
+    px(5, 49, 7, 15, wood); px(6, 50, 5, 6, glass);
+    px(16, 50, 14, 10, wood); px(17, 51, 12, 8, glass); px(22, 51, 1, 8, wood); px(15, 60, 16, 2, lit("#8f4f45"));
+    for (let x = 1; x < 35; x++) px(x, 41 + (x * 7) % 3, 1, 2 + (x * 5) % 4, leaf(c, "#4f8f4f"));
+    if (!snow) for (let x = 3; x < 34; x += 7) px(x, 46, 2, 2, lit("#7a4a9a"));
+  } },
+];
+const oldRow = c => { // ลำดับบ้านและสีของป้ายนี้
+  const order = [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]][c.pick(1, 6)], paint = c.pick(2, 6);
+  return order.map((h, i) => ({ ...OLD_HOUSES[h], x: [3, 57, 96][i], wall: OLD_WALLS[(paint + i * (1 + c.pick(3, 2))) % 6] }));
+};
+const laundry = (px, c, from, to, y, t) => {
+  for (let x = from; x < to; x++) px(x, y + Math.round(Math.sin((x - from) / (to - from) * Math.PI) * 2), 1, 1, c.lit("#4a4459"));
+  if (!c.rain && !c.snow) [["#f4f0e4", 3, 5], ["#e0605a", 4, 4], ["#7cb7e8", 3, 6], ["#f2c14b", 3, 4]].forEach(([color, w, h], i) => {
+    const x = from + 3 + i * 4, sway = Math.round(Math.sin(t * 1.6 + i) * 0.7);
+    if (x + w > to) return;
+    px(x, y + 2, w, 2, c.lit(color)); px(x + sway, y + 4, w, h - 2, c.lit(color));
+  });
+};
+
+// ── ฉาก ── px ใช้พิกัดกว้าง 131 พื้นทางเท้าอยู่ที่ y = 64, ป้ายรถเมล์อยู่ x 45–52
+// hills = สิ่งที่เห็นบนเขา, hero = จุดเริ่มของส่วนเด่นสำหรับ widget Medium ที่เห็นแค่ 62 พิกเซล
+// paint = ส่วนนิ่ง, move = ส่วนที่เคลื่อนไหว (t เป็นวินาที)
+const PLACES = {
+  old: { name: "Old town", hills: "mast fort town chapel cable",
+    paint(px, c) {
+      [[90, 4, 34], [88, 8, 42], [89, 6, 38]].forEach(([x, w, y]) => px(x, y, w, 64 - y, leaf(c, "#3f7350")));
+      oldRow(c).forEach(h => h.paint(shift(px, h.x), c, h.wall));
+    },
+    move(px, c, t) {
+      const row = oldRow(c), [first] = row;
+      laundry(px, c, first.x + first.w - 2, 59, 33, t);
+      if (c.phase !== "day" || c.snow) row.forEach(h => h.chimney && steam(px, c, h.x + h.chimney, 17, t));
+    } },
+
+  freedom: { name: "Freedom Square", hills: "mast town", side: "old",
+    paint(px, c) {
+      const { flood: lit, glass } = c, stone = lit("#ecd9b4"), band = lit("#cf9c66"), trim = lit("#f7ecd2");
+      px(3, 30, 40, 34, stone); for (let y = 32; y < 64; y += 5) px(3, y, 40, 2, band); // ศาลาว่าการเมือง
+      px(1, 27, 44, 3, trim); px(16, 9, 14, 20, stone); for (let y = 11; y < 27; y += 5) px(16, y, 14, 2, band);
+      px(14, 7, 18, 2, trim); cone(px, 23, 7, 7, 6, lit("#8f5a4a")); dome(px, 23, 21, 4, trim); px(19, 20, 9, 4, trim); px(20, 17, 7, 6, lit("#fffaf0"));
+      [6, 13, 27, 35].forEach(x => { px(x, 35, 5, 9, trim); px(x + 1, 36, 3, 8, glass); px(x, 49, 5, 9, trim); px(x + 1, 50, 3, 8, glass); });
+      px(20, 48, 6, 16, lit("#7d4a2c")); px(21, 50, 4, 8, glass);
+      px(98, 24, 33, 40, lit("#dcc7a4")); px(96, 21, 37, 3, trim); px(100, 18, 29, 3, lit("#a9604f")); // ตึกโค้งริมจัตุรัส
+      grid(px, 101, 28, 4, 3, 8, 12, 5, 8, trim); grid(px, 102, 29, 4, 3, 8, 12, 3, 7, glass);
+      [99, 107, 115, 123, 130].forEach(x => px(x, 26, 1, 38, trim));
+      if (c.snow) { px(1, 26, 44, 1, c.white); px(96, 20, 37, 1, c.white); }
+      px(62, 60, 24, 4, lit("#b9a98c")); px(65, 56, 18, 4, lit("#cdbd9c")); px(69, 52, 10, 4, trim); // เสานักบุญจอร์จ
+      px(71, 25, 6, 27, lit("#cfc6bb")); px(75, 25, 2, 27, lit("#aca39a")); px(69, 22, 10, 3, lit("#e9c25a"));
+    },
+    move(px, c, t) {
+      const gold = c.flood("#ffcf3f"), dark = c.flood("#c98f1d"), glint = Math.floor(t * 2) % 9;
+      px(70, 16, 7, 3, gold); px(76, 13, 2, 4, gold); px(77, 12, 3, 2, gold); px(70, 19, 1, 3, dark); px(75, 18, 1, 4, dark); px(68, 15, 2, 1, gold); // ม้า
+      px(72, 11, 3, 5, gold); px(73, 9, 2, 2, gold); px(69, 12, 2, 4, dark); for (let i = 0; i < 9; i++) px(74 + i * 0.7, 10 + i * 1.4, 1, 1, gold); // คนขี่กับหอก
+      if (glint < 2) px(73 + glint * 4, 9 + glint * 4, 1, 1, "#ffffff");
+      const m = Math.floor(t / 4) % 4; px(23, 20, 1, 1, INK); px(23 + [0, 1, 0, -1][m], 20 + [-1, 0, 1, 0][m], 1, 1, INK); px(23, 18, 1, 2, INK);
+      flag(px, c, 24, -6, t);
+      if (!c.dark) for (let i = 0; i < 4; i++) { const hop = Math.floor(t * 3 + i * 5) % 8; px(82 + i * 4 + (hop > 5), 62 - (hop === 6), 2, 1, c.lit("#6f7690")); px(84 + i * 4 + (hop > 5), 61 + (hop < 2), 1, 1, c.lit("#4a5068")); }
+    } },
+
+  rustaveli: { name: "Rustaveli Avenue", hills: "mast town", side: "old",
+    paint(px, c) {
+      const { flood: lit, glass } = c, tuff = lit("#e6cb96"), shade = lit("#c4a56d"), dim = lit("#8d7348"), trim = lit("#f5e6c2");
+      px(2, 18, 70, 46, tuff); px(0, 14, 74, 4, trim); px(8, 10, 58, 4, tuff); // รัฐสภา
+      for (let x = 6; x < 68; x += 8) { px(x, 25, 5, 33, dim); px(x + 1, 23, 3, 2, dim); px(x + 1, 40, 3, 12, glass); px(x + 1, 27, 3, 9, glass); px(x + 5, 21, 3, 37, trim); px(x + 7, 21, 1, 37, shade); }
+      px(3, 21, 3, 37, trim); px(0, 58, 74, 2, trim); px(-2, 60, 78, 2, shade); px(-4, 62, 82, 2, trim);
+      const red = lit("#d8744e"), sand = lit("#f0cf8f"); // โรงอุปรากรลายทาง
+      px(92, 26, 39, 38, sand); for (let y = 28; y < 64; y += 4) px(92, y, 39, 2, red);
+      [92, 126].forEach(x => { px(x, 18, 6, 46, sand); for (let y = 20; y < 64; y += 4) px(x, y, 6, 2, red); dome(px, x + 2, 18, 3, lit("#7fa8a0"), 5); px(x + 2, 11, 1, 3, lit("#e9c25a")); });
+      px(98, 23, 28, 3, trim); dome(px, 111, 23, 8, red, 6); dome(px, 111, 46, 9, trim); px(102, 45, 19, 19, trim); dome(px, 111, 47, 7, dim); px(104, 46, 15, 18, dim); px(106, 48, 11, 9, glass); px(111, 48, 1, 16, trim);
+      if (c.snow) { px(0, 13, 74, 1, c.white); px(98, 22, 28, 1, c.white); }
+    },
+    move(px, c, t) {
+      flag(px, c, 37, 0, t);
+      px(77, 61, 13, 3, c.lit("#b9a98c")); px(78, 61, 11, 1, c.lit("#6fbad8")); // น้ำพุ
+      for (let i = 0; i < 9; i++) { const u = (t * 0.9 + i / 9) % 1, side = i % 3 - 1; px(83 + side * u * 5, 60 - Math.sin(u * Math.PI) * (side ? 8 : 12), 1, 2, i % 2 ? "#dff4ff" : c.lit("#9fd8ee")); }
+    } },
+
+  bridge: { name: "Peace Bridge", hills: "fort town chapel cable", wide: true, hero: 18,
+    paint(px, c) {
+      const { lit, dark } = c;
+      water(px, c, 48, 16);
+      px(-150, 45, 480, 3, lit("#b9a98c")); px(-150, 45, 480, 1, lit("#d8c8ae"));
+      [[104, 1], [116, 0]].forEach(([x, k]) => { // ท่อโลหะสวน Rike
+        for (let i = 0; i < 16; i++) px(x + k * 2 + i * 0.4, 29 + i, 12 + (i > 11 ? 2 : 0), 1, lit(i % 4 ? "#c3ccd4" : "#9aa5b0"));
+        dome(px, x + 6 + k * 2, 30, 6, lit("#dfe6ec"), 3);
+      });
+      px(4, 46, 98, 2, lit("#5b6270")); [14, 90].forEach(x => px(x, 48, 4, 16, lit("#7b8290"))); // พื้นสะพานกับตอม่อ
+      const steel = lit("#f2fbff"), pane = dark ? mix(lit("#4fb3a8"), "#bff5ea", 0.45) : lit("#8fd8cc");
+      for (let x = 2; x <= 104; x++) { // หลังคากระจกโค้งเหมือนคลื่น
+        const u = (x - 2) / 102, top = Math.round(42 - 18 * Math.sin(u * Math.PI)), low = Math.round(45 - 9 * Math.sin(u * Math.PI));
+        px(x, top, 1, low - top, pane); px(x, top, 1, 1, steel); px(x, low, 1, 1, steel);
+        if (x % 4 === 0) px(x, top, 1, low - top, steel);
+        if (x % 12 === 0) px(x, low, 1, 46 - low, lit("#8a939e"));
+        if ((x + top) % 7 === 3) px(x, Math.round((top + low) / 2), 2, 1, steel);
+      }
+    },
+    move(px, c, t) {
+      ripples(px, c, 48, 16, t);
+      const x = (t * 5) % 230 - 50, y = 56 + Math.round(Math.sin(t * 2) * 0.6); // เรือนำเที่ยว
+      px(x, y, 26, 4, c.lit("#f4f0e4")); px(x + 2, y + 4, 22, 1, c.lit("#c9443f")); px(x + 4, y - 5, 16, 5, c.lit("#e9dcc0")); px(x + 3, y - 6, 18, 1, c.lit("#c9443f"));
+      [6, 10, 14].forEach(d => px(x + d, y - 4, 3, 3, c.glass)); px(x - 6, y + 4, 6, 1, "#dff4ff");
+      for (let i = 0; i < 22; i++) { // ไฟบนหลังคาตอนค่ำ
+        const u = (i + 0.5) / 22, on = (Math.floor(t * 4) + i) % 5;
+        if (c.dark && on < 3) px(2 + u * 102, 35 - 12 * Math.sin(u * Math.PI) + 4 * (1 - Math.sin(u * Math.PI)), 1, 1, on ? "#fff6c9" : "#7df0dc");
+      }
+    } },
+
+  baths: { name: "Sulphur baths", hills: "fort chapel cable", side: "old", hero: 0,
+    paint(px, c) {
+      const { lit } = c, brick = lit("#c98a5e"), line = lit("#a96a45"), tile = lit("#3f94b8"), blue = lit("#2b6d96"), pale = lit("#bfe3e6");
+      px(0, 50, 92, 14, brick); grid(px, 0, 53, 16, 3, 6, 4, 4, 1, line);
+      [[13, 10], [35, 8], [60, 11], [81, 8]].forEach(([x, r]) => { // โดมอิฐ
+        dome(px, x, 50, r, brick); for (let i = 2; i < r; i += 3) { const h = Math.round(Math.sqrt(1 - (i / r) ** 2) * r); px(x - h + 1, 50 - i, h * 2 - 1, 1, line); }
+        px(x - 2, 50 - r - 3, 5, 4, line); px(x - 1, 50 - r - 2, 3, 2, c.glass); if (c.snow) dome(px, x, 50 - r + 4, r - 4, c.white, 3);
+      });
+      px(24, 56, 6, 8, lit("#6d4028")); px(68, 56, 6, 8, lit("#6d4028"));
+      px(96, 24, 35, 40, tile); grid(px, 97, 26, 9, 9, 4, 4, 2, 2, (i, r) => (i + r) % 2 ? pale : blue); // Orbeliani
+      [95, 128].forEach(x => { px(x, 16, 5, 48, tile); grid(px, x + 1, 18, 1, 11, 1, 4, 3, 2, pale); dome(px, x + 2, 16, 3, blue, 4); });
+      for (let i = 0; i < 12; i++) px(107 + i * 0.5, 40 - i, 13 - i, 1, blue);
+      px(106, 40, 15, 24, blue); px(108, 40, 11, 24, pale); px(110, 44, 7, 20, lit("#6d4028")); px(111, 46, 5, 6, c.glass);
+    },
+    move(px, c, t) { [[13, 35], [35, 37], [60, 34], [81, 37]].forEach(([x, y], i) => steam(px, c, x, y, t, i)); } },
+
+  sameba: { name: "Holy Trinity Cathedral", hills: "town", side: "old", hero: 36,
+    paint(px, c) {
+      const { flood: lit, glass, dark } = c, stone = lit("#f0dcae"), shade = lit("#cfb685"), gold = lit("#f0b93a"), light = lit("#ffdf7c"), win = dark ? glass : lit("#8a6a4a");
+      [6, 14, 118, 126].forEach((x, i) => cypress(px, c, x, 64, 26 + (i % 2) * 6));
+      px(26, 58, 80, 6, lit("#cdbd9c")); px(30, 55, 72, 3, stone);
+      px(34, 38, 64, 17, stone); px(32, 36, 68, 2, gold); px(92, 38, 6, 17, shade);
+      px(44, 28, 44, 9, stone); px(42, 26, 48, 2, gold); px(83, 28, 5, 8, shade);
+      [38, 94].forEach(x => { px(x - 4, 28, 9, 9, stone); px(x + 2, 28, 3, 9, shade); cone(px, x, 28, 5, 7, gold); cross(px, x, 22, light); });
+      px(57, 12, 19, 15, stone); px(71, 12, 5, 15, shade); px(56, 11, 21, 1, gold); [59, 63, 67, 71].forEach(x => px(x, 14, 2, 10, win)); // หอกลาง
+      cone(px, 66, 11, 10, 12, gold); for (let i = 0; i < 10; i++) px(61 + i * 0.5, 10 - i, 2, 1, light); cross(px, 66, 0, light);
+      [48, 56, 76, 84].forEach(x => px(x, 30, 2, 5, win)); [37, 46, 84, 93].forEach(x => { px(x, 42, 3, 8, win); px(x + 1, 41, 1, 1, win); });
+      dome(px, 66, 46, 7, shade); px(59, 45, 15, 10, shade); dome(px, 66, 47, 5, win); px(61, 46, 11, 9, win); px(56, 60, 21, 1, shade); px(54, 62, 25, 1, shade);
+      if (c.snow) { px(32, 35, 68, 1, c.white); px(42, 25, 48, 1, c.white); }
+    },
+    move(px, c, t) {
+      const g = Math.floor(t * 3) % 16; if (!c.rain && g < 8) px(60 + g, 9 - g * 0.8, 1, 1, "#ffffff"); // แสงวิ่งบนโดม
+      for (let i = 0; i < 5; i++) { const a = t * 0.7 + i * 1.3; px(66 + Math.cos(a) * 30, 14 + Math.sin(a) * 7 - i, 2, 1, "#3b4568"); px(67 + Math.cos(a) * 30, 13 + Math.sin(a) * 7 - i + Math.floor(t * 5 + i) % 2, 1, 1, "#3b4568"); }
+    } },
+
+  station: { name: "Station Square", hills: "mast town", side: "blocks", hero: 6,
+    paint(px, c) {
+      const { lit, glass } = c, wall = lit("#d5dade"), trim = lit("#f3f6f8"), steel = lit("#6d7a88");
+      px(6, 24, 119, 28, wall); px(2, 20, 127, 4, trim); px(2, 23, 127, 1, steel);
+      grid(px, 9, 27, 15, 2, 8, 9, 6, 7, (i, r) => c.dark && scatter(i + r * 15, c.seed, 4) === 0 ? lit("#7d8fa0") : glass);
+      px(24, 6, 24, 15, wall); px(22, 4, 28, 2, trim); dome(px, 36, 18, 5, lit("#fffaf0")); px(31, 13, 11, 5, lit("#fffaf0")); px(36, 10, 1, 4, INK); px(36, 13, 3, 1, INK); // หอนาฬิกา
+      px(62, 11, 56, 8, INK); [[64, "#ff6a5a"], [71, AMBER], [78, "#7dea8f"], [85, AMBER], [92, "#8fd0ff"], [99, AMBER], [106, "#ff9d9d"]].forEach(([x, col], i) => px(x, 13 + i % 2, 5, 3, c.dark ? col : lit(col)));
+      px(0, 46, 131, 6, steel); px(-150, 52, 480, 12, lit("#6b6470")); for (let x = -148; x < 320; x += 5) px(x, 61, 3, 2, lit("#4d3a33")); px(-150, 60, 480, 1, lit("#c3ccd4"));
+      if (c.snow) { px(2, 19, 127, 1, c.white); px(22, 3, 28, 1, c.white); }
+    },
+    move(px, c, t) { // รถไฟเข้าออกชานชาลา
+      const u = t % 18, x = u < 6 ? -150 + (1 - (1 - u / 6) ** 2) * 152 : u < 11 ? 2 : 2 + ((u - 11) / 7) ** 2 * 330;
+      for (let i = 0; i < 3; i++) {
+        const w = x + i * 43;
+        px(w, 47, 42, 12, c.lit("#f4f6f8")); px(w, 55, 42, 3, c.lit("#d8393b")); px(w, 47, 42, 1, c.lit("#c3ccd4"));
+        for (let k = 0; k < 6; k++) px(w + 3 + k * 6, 50, 4, 4, c.glass);
+        px(w + 6, 59, 5, 1, INK); px(w + 31, 59, 5, 1, INK); if (i < 2) px(w + 42, 55, 1, 2, INK);
+      }
+      px(x + 126, 50, 3, 9, c.lit("#d8393b")); px(x + 127, 51, 2, 3, c.glass);
+    } },
+
+  stadium: { name: "Dinamo Arena", hills: "town", side: "blocks", hero: 2,
+    paint(px, c) {
+      const { lit, dark } = c, wall = lit("#d9dee6"), rib = lit("#a8b2c2"), blue = lit("#2f6fd0");
+      [12, 119].forEach(x => { px(x, 4, 2, 60, lit("#8a939e")); px(x - 5, 0, 12, 6, lit("#5b6270")); grid(px, x - 4, 1, 4, 2, 3, 2, 2, 1, dark ? "#fffbe0" : lit("#dfe7ea")); });
+      for (let x = 4; x <= 127; x++) { const u = (x - 65.5) / 61.5, top = Math.round(26 + 12 * Math.abs(u) ** 3 - 4 * (1 - u * u)); px(x, top, 1, 64 - top, x % 6 ? wall : rib); px(x, top, 1, 3, blue); px(x, top + 7, 1, 2, blue); px(x, 50, 1, 1, rib); }
+      grid(px, 10, 40, 14, 1, 8, 1, 5, 6, c.glass); grid(px, 10, 54, 14, 1, 8, 1, 5, 10, lit("#5b6270"));
+      px(52, 50, 27, 14, blue); px(54, 52, 23, 5, lit("#ffffff")); [56, 61, 66, 71].forEach(x => px(x, 53, 3, 3, blue)); px(58, 58, 6, 6, INK); px(67, 58, 6, 6, INK);
+    },
+    move(px, c, t) {
+      for (let i = 0; i < 7; i++) { const x = 20 + i * 15, u = (x - 65.5) / 61.5, y = 21 + 12 * Math.abs(u) ** 3 - 4 * (1 - u * u); px(x, y - 3, 1, 9, c.lit("#8a939e")); for (let k = 0; k < 5; k++) px(x + 1 + k, y - 3 + Math.round(Math.sin(t * 5 - k + i) * 0.7), 1, 3, c.lit(i % 2 ? "#ffffff" : "#2f6fd0")); }
+      if (c.dark) [[17, 1], [118, -1]].forEach(([x, d]) => { for (let i = 0; i < 34; i++) if ((i + Math.floor(t * 6)) % 2) px(x + d * i * 0.9, 5 + i * 0.7, 1, 1, mix(c.far, "#fffbe0", 0.45)); });
+    } },
+
+  wheel: { name: "Mtatsminda Park", hills: "town", side: "park", hero: 58,
+    paint(px, c) {
+      const { lit, glass } = c, red = lit("#e0504a"), pale = lit("#f1f3f5");
+      for (let y = -14; y < 64; y++) { const h = Math.max(0, Math.round((y + 4) / 11)); if (y < -2) px(24, y, 1, 1, y % 4 < 2 ? red : pale); else { px(24 - h, y, 1, 1, y % 14 < 7 ? red : pale); px(24 + h, y, 1, 1, y % 14 < 7 ? red : pale); if (y % 7 === 0) px(24 - h, y, h * 2 + 1, 1, lit("#c3ccd4")); } } // เสาโทรทัศน์
+      px(20, 16, 9, 4, pale); px(20, 18, 9, 1, red);
+      [[4, 6], [40, 5]].forEach(([x, r]) => tree(px, c, x, 64, r)); tree(px, c, 124, 64, 7, "#5f9f55"); tree(px, c, 56, 64, 5, "#6fae58");
+      px(110, 48, 12, 16, lit("#f2c14b")); cone(px, 116, 48, 8, 7, red); px(112, 53, 8, 5, INK); px(112, 60, 8, 1, lit("#c98f1d")); // ซุ้มขายตั๋ว
+      px(113, 54, 6, 3, glass);
+    },
+    move(px, c, t) { // ชิงช้าสวรรค์
+      const cx = 86, cy = 30, r = 25, steel = c.lit("#5b6f96");
+      for (let i = 0; i < 34; i++) { px(cx - i * 0.36, cy + i, 1, 1, steel); px(cx + i * 0.36, cy + i, 1, 1, steel); }
+      for (let i = 0; i < 160; i++) { const a = i / 160 * Math.PI * 2; px(cx + Math.cos(a) * r, cy + Math.sin(a) * r, 1, 1, c.dark && (i + Math.floor(t * 8)) % 3 === 0 ? ["#ff8fb0", "#ffe07a", "#8fe3d6"][i % 9 / 3 | 0] : steel); }
+      for (let k = 0; k < 10; k++) {
+        const a = k / 10 * Math.PI * 2 + t * 0.18, x = Math.cos(a), y = Math.sin(a);
+        for (let i = 3; i < r; i++) px(cx + x * i, cy + y * i, 1, 1, c.lit("#c3ccd9"));
+        px(cx + x * r - 2, cy + y * r, 5, 4, c.lit(["#e0504a", "#f2c14b", "#5aa9e0", "#6cc08b", "#d98ad0"][k % 5])); px(cx + x * r - 1, cy + y * r + 1, 3, 1, c.glass);
+      }
+      px(cx - 1, cy - 1, 3, 3, c.lit("#e0504a"));
+      if (Math.floor(t) % 2 === 0) px(24, -15, 1, 1, "#ff5a4d");
+    } },
+
+  park: { name: "City park", hills: "mast", wide: true, hero: 40,
+    paint(px, c) {
+      const { lit } = c, greens = ["#4f8f4f", "#6fae58", "#3f7f55", "#c99a3f", "#d98a4a"];
+      px(-150, 52, 480, 12, leaf(c, "#7fb35f")); px(-150, 52, 480, 1, c.snow ? c.white : lit("#9fcb74"));
+      for (let x = -140, i = 0; x < 300; x += 15, i++) if (x < 52 || x > 78) tree(px, c, x + c.pick(i, 5), 54 + c.pick(i + 40, 3), 6 + c.pick(i + 20, 5), greens[c.pick(i + 60, 5)]);
+      px(56, 34, 20, 2, lit("#d8cfc0")); [57, 62, 68, 73].forEach(x => px(x, 36, 2, 14, lit("#efe6d6"))); px(54, 50, 24, 3, lit("#cfc4b2")); cone(px, 66, 34, 11, 5, lit("#e2d8c6")); // ศาลา
+      dome(px, 66, 60, 15, lit("#cdbd9c"), 3); px(51, 59, 31, 4, lit("#cdbd9c")); px(53, 59, 27, 2, lit("#6fbad8"));
+      [[20, 0], [104, 1]].forEach(([x]) => { px(x, 57, 12, 1, lit("#9a6238")); px(x, 59, 12, 1, lit("#9a6238")); px(x + 1, 60, 1, 4, INK); px(x + 10, 60, 1, 4, INK); });
+      if (!c.snow) for (let i = 0; i < 26; i++) px((i * 53) % 300 - 80, 55 + (i * 7) % 8, 1, 1, lit(["#ffffff", "#f2c14b", "#e88fb0"][i % 3]));
+    },
+    move(px, c, t) {
+      for (let i = 0; i < 18; i++) { const u = (t * 0.8 + i / 18) % 1, d = i % 5 - 2; px(66 + d * u * 6, 58 - Math.sin(u * Math.PI) * (17 - Math.abs(d) * 4), 1, 2, i % 2 ? "#e8f8ff" : c.lit("#9fd8ee")); }
+      if (!c.snow) for (let i = 0; i < 9; i++) { const u = (t * 0.09 + i / 9) % 1; px((i * 37) % 131 + Math.sin(u * 9 + i) * 4, 26 + u * 36, 1, 1, c.lit(i % 2 ? "#e8b04a" : "#d9743f")); } // ใบไม้ร่วง
+      const x = (t * 9) % 190 - 30, run = Math.floor(t * 8) % 2; // หมาวิ่งเล่น
+      px(x, 57, 7, 3, c.lit("#c98a4e")); px(x + 6, 55, 3, 3, c.lit("#c98a4e")); px(x + 8, 56, 2, 1, c.lit("#c98a4e")); px(x - 1, 55 + run, 1, 2, c.lit("#c98a4e")); px(x + 1 - run, 60, 1, 2, c.lit("#a96a3f")); px(x + 5 + run, 60, 1, 2, c.lit("#a96a3f"));
+    } },
+
+  lake: { name: "Lake", hills: "low", wide: true, ground: "dirt", hero: 60,
+    paint(px, c) {
+      const { lit } = c;
+      water(px, c, 38, 22); px(-150, 58, 480, 6, lit(c.snow ? "#e6eef2" : "#e3cf9a")); px(-150, 58, 480, 1, lit("#f6e8bd"));
+      for (let x = -150, i = 0; x < 320; x += 9, i++) dome(px, x + c.pick(i, 6), 39, 3 + c.pick(i + 30, 4), leaf(c, i % 2 ? "#4f8463" : "#5f9a5f")); // ฝั่งตรงข้าม
+      px(8, 48, 34, 2, lit("#a9774a")); [10, 20, 30, 39].forEach(x => px(x, 50, 2, 8, lit("#7d4a2c"))); // ท่าน้ำ
+      [[56, 5], [59, 8], [62, 6], [126, 7], [129, 9]].forEach(([x, h]) => { px(x, 60 - h, 1, h, leaf(c, "#5f8f3f")); px(x, 58 - h, 1, 3, lit("#7d5a33")); }); // ต้นกก
+    },
+    move(px, c, t) {
+      const { lit } = c;
+      ripples(px, c, 38, 19, t);
+      [[4.2, 0, 47, "#ffffff"], [2.6, 90, 42, "#ff9d7a"]].forEach(([v, from, y, col], i) => { // เรือใบ
+        const x = (t * v + from) % 210 - 40, bob = Math.round(Math.sin(t * 1.6 + i) * 0.7), k = i ? 0.7 : 1;
+        for (let r = 0; r < 14 * k; r++) { px(x + 7 * k, y - 15 * k + r + bob, r * 0.55 + 1, 1, c.lit(col)); px(x + 6 * k - r * 0.35, y - 15 * k + r + bob, r * 0.35 + 1, 1, c.lit("#f4e9d2")); }
+        px(x, y + bob, 15 * k, 2, c.lit("#8f4f45")); px(x + 2, y + 2 + bob, 11 * k, 1, c.lit("#6d3a33"));
+      });
+      if (!c.snow && !c.rain) [[72, "#e0504a"], [106, "#2f86d6"]].forEach(([x, col]) => { // ร่มชายหาด
+        px(x, 46, 1, 16, lit("#f4f0e4")); dome(px, x, 49, 9, lit(col), 6); [-5, 1, 6].forEach(d => px(x + d, 44 + Math.abs(d) * 0.3, 2, 5 - Math.abs(d) * 0.3, lit("#ffffff"))); px(x + 5, 60, 11, 2, lit("#f2c14b")); px(x + 14, 57, 2, 4, lit("#f2c14b"));
+      });
+      for (let i = 0; i < 3; i++) { const x = 84 + i * 7 + Math.sin(t * 0.4) * 5; px(x, 54, 4, 2, c.lit("#f4f0e4")); px(x + 3, 52, 2, 2, c.lit("#3f7f55")); px(x + 5, 53, 1, 1, AMBER); } // เป็ด
+    } },
+
+  chronicle: { name: "Chronicle of Georgia", hills: "low", side: "park", hero: 30,
+    paint(px, c) {
+      const { lit } = c, bronze = lit("#6a6f6b"), light = lit("#8f9a90"), deep = lit("#474b4c");
+      water(px, c, 44, 8);
+      [[20, 14], [34, 9], [48, 5], [62, 2], [76, 5], [90, 9], [104, 14]].forEach(([x, y], k) => { // เสายักษ์
+        px(x, y, 10, 48 - y + 6, bronze); px(x + 7, y, 3, 48 - y + 6, deep); px(x - 1, y, 12, 2, light); px(x - 1, y + 14, 12, 1, light); px(x - 1, y + 28, 12, 1, light);
+        for (let r = y + 4; r < 50; r += 4) { const m = (r + k * 3) % 5; px(x + 2 + m % 3, r, 2, 3, light); px(x + 5 - m % 2, r + 1, 1, 2, deep); }
+        if (c.snow) px(x - 1, y - 1, 12, 1, c.white);
+      });
+      [[54, 10], [57, 6], [60, 4]].forEach(([y, inset], i) => px(4 + inset, y, 123 - inset * 2, 4, lit(["#d8cdb8", "#c6b99f", "#b3a488"][i])));
+      px(48, 54, 38, 10, lit("#d8cdb8")); for (let y = 55; y < 64; y += 2) px(48, y, 38, 1, lit("#a8987c"));
+      px(114, 44, 9, 10, lit("#ead3ac")); cone(px, 118, 44, 5, 5, lit("#7d8f86")); cross(px, 118, 40, lit("#e9c25a"));
+    },
+    move(px, c, t) {
+      for (let i = 0; i < 3; i++) { const a = t * 0.35 + i * 2.1, x = 66 + Math.cos(a) * (38 + i * 8), y = 6 + Math.sin(a) * 9 + i * 3, up = Math.floor(t * 2 + i) % 5 === 0; px(x - 3, y - (up ? 1 : 0), 3, 1, "#4a3a35"); px(x, y, 2, 1, "#4a3a35"); px(x + 2, y - (up ? 1 : 0), 3, 1, "#4a3a35"); } // อินทรี
+      const g = Math.floor(t * 4) % 40; if (!c.rain && g < 14) grid(px, 21 + g * 6.5, 14 + (g % 4) * 5, 1, 2, 1, 9, 1, 3, "#e8e2c8");
+    } },
+
+  airport: { name: "Airport", hills: "low", wide: true, cars: ["taxi", "taxi", "car", "minibus"], hero: 58,
+    paint(px, c) {
+      const { lit, glass, dark } = c;
+      px(-150, 54, 480, 10, lit(c.snow ? "#dbe7ee" : "#93a585")); px(-150, 52, 480, 3, lit("#7b7f88")); for (let x = -146; x < 320; x += 12) px(x, 53, 6, 1, lit("#f4f0e4"));
+      for (let x = 2; x <= 84; x++) { const top = Math.round(40 - 9 * Math.sin(x / 84 * Math.PI * 0.8 + 0.3)); px(x, top, 1, 64 - top, x % 7 ? glass : lit("#dfe6ec")); px(x, top - 2, 1, 3, lit("#f4f8fb")); px(x, 50, 1, 2, lit("#dfe6ec")); } // อาคารผู้โดยสาร
+      px(14, 54, 8, 10, INK); px(15, 55, 6, 9, dark ? "#ffe9b0" : lit("#d8f2fa")); px(56, 54, 8, 10, INK); px(57, 55, 6, 9, dark ? "#ffe9b0" : lit("#d8f2fa"));
+      px(25, 42, 28, 6, lit("#2f6fd0")); [28, 33, 38, 43, 48].forEach((x, i) => px(x, 44, 3, 2, i === 2 ? AMBER : "#ffffff"));
+      px(103, 22, 8, 42, lit("#e2e7ec")); px(108, 22, 3, 42, lit("#b9c2cc")); px(97, 12, 20, 9, lit("#5b6270")); px(98, 13, 18, 6, glass); px(99, 21, 16, 2, lit("#dfe6ec")); px(99, 9, 16, 3, lit("#dfe6ec")); px(107, 2, 1, 7, lit("#8a939e")); // หอบังคับการบิน
+    },
+    behind(px, c, t) { // เครื่องบินขึ้น
+      const u = (t % 16) / 9; if (u > 1) return;
+      const x = -46 + u * 230, y = 46 - Math.max(0, u - 0.28) ** 1.4 * 78, body = c.lit("#f7fafc"), nose = u > 0.28 ? 1 : 0;
+      for (let i = 0; i < 34; i++) { const dy = -Math.round(i * 0.16 * nose); px(x + i, y + dy, 1, i < 3 || i > 31 ? 3 : 5, body); if (i % 3 === 1 && i > 6 && i < 29) px(x + i, y + dy + 1, 1, 1, "#4a6a8a"); }
+      for (let i = 0; i < 7; i++) px(x + i * 0.7, y - 7 + i, 5 - i * 0.3, 1, c.lit("#d8393b"));
+      for (let i = 0; i < 9; i++) px(x + 14 - i, y + 4 - 2 * nose + i * 0.6, 7, 1, c.lit("#b9c2cc"));
+      if (Math.floor(t * 3) % 2) px(x + 14, y + 6, 1, 1, "#ff5a4d");
+    },
+    move(px, c, t) {
+      if (Math.floor(t * 1.2) % 2) px(107, 1, 1, 1, "#ff5a4d");
+      const a = Math.cos(t * 1.4); px(103 + a * 5, 7, 8, 1, c.lit("#f4f8fb")); px(107, 7, 1, 2, c.lit("#8a939e")); // เรดาร์หมุน
+      for (let i = 0; i < 6; i++) px(91 + i, 41 + Math.round(Math.sin(t * 3 + i * 0.6)) + i * 0.3, 1, 4 - i * 0.4, c.lit(i % 2 ? "#ffffff" : "#ff7a3d")); px(90, 40, 1, 24, c.lit("#8a939e")); // ถุงลม
+    } },
+
+  mall: { name: "Shopping mall", hills: "town", side: "blocks", cars: ["car", "car", "taxi", "minibus"], hero: 40,
+    paint(px, c) {
+      const { lit, glass } = c, cols = ["#e0605a", "#f2c14b", "#5aa9e0", "#6cc08b", "#d98ad0"];
+      px(4, 26, 123, 38, lit("#e4e8ec")); px(4, 26, 123, 2, lit("#ffffff")); if (c.snow) px(4, 25, 123, 1, c.white);
+      grid(px, 6, 30, 6, 2, 6, 10, 5, 9, (i, r) => lit(cols[(i * 2 + r + c.seed) % 5])); grid(px, 92, 30, 6, 2, 6, 10, 5, 9, (i, r) => lit(cols[(i + r * 3 + c.seed) % 5]));
+      px(42, 18, 48, 46, lit("#cfd6dd")); px(40, 15, 52, 3, lit("#ffffff")); grid(px, 45, 33, 6, 4, 7, 7, 6, 6, glass); px(56, 54, 20, 10, INK); px(57, 55, 18, 9, c.dark ? "#ffe9b0" : lit("#d8f2fa")); px(66, 55, 1, 9, INK);
+      px(49, 19, 34, 11, INK); grid(px, 8, 52, 5, 1, 7, 1, 6, 10, glass); grid(px, 93, 52, 5, 1, 7, 1, 6, 10, glass);
+    },
+    move(px, c, t) {
+      const on = Math.floor(t * 2) % 8, col = i => on === 7 ? "#5a4a6a" : ["#ff8fb0", "#ffe07a", "#8fe3d6", "#8fd0ff"][(i + Math.floor(t)) % 4]; // ป้ายไฟ MALL
+      const M = [[1,0,0,0,1],[1,1,0,1,1],[1,0,1,0,1],[1,0,0,0,1],[1,0,0,0,1]], A = [[0,1,1,0],[1,0,0,1],[1,1,1,1],[1,0,0,1],[1,0,0,1]], L = [[1,0,0],[1,0,0],[1,0,0],[1,0,0],[1,1,1]];
+      let x = 56; [M, A, L, L].forEach((g, k) => { g.forEach((row, r) => row.forEach((b, i) => { if (b) px(x + i, 22 + r, 1, 1, col(k)); })); x += g[0].length + 2; });
+      for (let i = 0; i < 24; i++) if ((i + Math.floor(t * 5)) % 3 === 0) px(i < 17 ? 49 + i * 2 : 49 + (i - 17) * 5, i < 17 ? 19 : 29, 1, 1, "#fff6c9");
+      [["#e0504a", 103], ["#f2c14b", 108], ["#5aa9e0", 113]].forEach(([b, bx], i) => { const s = Math.sin(t * 1.3 + i) * 2; for (let k = 0; k < 14; k++) px(bx + s * (1 - k / 14), 47 + k, 1, 1, c.lit("#8a939e")); px(bx - 2 + s, 40, 5, 6, c.lit(b)); px(bx - 1 + s, 39, 3, 8, c.lit(b)); px(bx - 1 + s, 41, 1, 2, "#ffffff"); }); // ลูกโป่ง
+    } },
+
+  mtskheta: { name: "Mtskheta", hills: "jvari low", side: "houses", hero: 38,
+    paint(px, c) {
+      const { flood: lit } = c, stone = lit("#dcc48a"), wall = lit("#c4ab78"), dim = lit("#9a8256"), roof = c.snow ? c.white : lit("#8fa08c");
+      [16, 24, 110, 118].forEach((x, i) => cypress(px, c, x, 60, 22 + (i % 2) * 7));
+      px(38, 26, 56, 30, stone); px(36, 24, 60, 2, roof); px(46, 17, 40, 8, stone); px(44, 15, 44, 2, roof); px(86, 26, 8, 30, wall); // Svetitskhoveli
+      px(58, 3, 17, 13, stone); px(70, 3, 5, 13, wall); [60, 64, 68, 72].forEach(x => px(x, 5, 1, 9, c.dark ? c.glass : dim)); cone(px, 66, 3, 9, 11, roof); cross(px, 66, -7, lit("#e9c25a"));
+      [44, 53, 62, 71, 80].forEach((x, i) => { const h = [12, 16, 20, 16, 12][i]; px(x, 44 - h, 7, h + 8, wall); px(x + 1, 45 - h, 5, h + 6, stone); px(x + 3, 47 - h, 1, 6, c.dark ? c.glass : dim); });
+      px(0, 50, 131, 14, wall); for (let x = 0; x < 131; x += 6) px(x, 47, 4, 3, wall); grid(px, 2, 53, 16, 3, 8, 4, 5, 1, dim); // กำแพงป้อม
+      [4, 118].forEach(x => { px(x, 42, 10, 22, stone); [0, 4, 8].forEach(d => px(x + d, 39, 2, 3, stone)); px(x + 4, 48, 2, 5, dim); });
+      dome(px, 66, 55, 5, dim); px(61, 54, 11, 10, dim);
+    },
+    move(px, c, t) {
+      for (let i = 0; i < 6; i++) { const a = t * 0.6 + i; px(66 + Math.cos(a) * (18 + i * 3), 4 + Math.sin(a * 1.3) * 8, 2, 1, "#3b4568"); px(67 + Math.cos(a) * (18 + i * 3), 3 + Math.sin(a * 1.3) * 8 + Math.floor(t * 6 + i) % 2, 1, 1, "#3b4568"); }
+      flag(px, c, 9, 28, t);
+    } },
+
+  blocks: { name: "Apartment blocks", hills: "blocks",
+    paint(px, c) {
+      const { lit, glass } = c, tones = [["#cfc6b8", "#b0a696"], ["#d8c3a5", "#b9a384"], ["#b9c4c9", "#98a5ab"], ["#d6b3a1", "#b89281"], ["#c9d0bd", "#a9b19c"]];
+      const slab = (x, w, floors, k) => {
+        const [wall, shade] = tones[c.pick(k, 5)], top = 60 - floors * 5;
+        px(x, top, w, 64 - top, lit(wall)); px(x + w - 3, top, 3, 64 - top, lit(shade)); px(x - 1, top - 2, w + 2, 2, lit(shade)); px(x + 4, top - 6, 7, 4, lit(wall)); px(x + w - 9, top - 7, 1, 5, lit("#5b6270")); px(x + w - 11, top - 6, 5, 1, lit("#5b6270"));
+        if (c.snow) px(x - 1, top - 3, w + 2, 1, c.white);
+        for (let f = 0; f < floors; f++) for (let i = 0; i * 7 + 8 < w; i++) {
+          const n = scatter(f * 9 + i, c.seed + k * 7, 9), wx = x + 2 + i * 7, y = top + 2 + f * 5;
+          px(wx, y, 5, 3, c.dark && n % 3 === 0 ? lit("#3d4356") : glass); px(wx + 2, y, 1, 3, lit(shade));
+          if (n < 5) px(wx - 1, y + 2, 7, 2, lit(["#8fae9b", "#c98a6a", "#7f9fbd", "#d8d2c4", "#c9b45f"][n])); // ระเบียงที่แต่ละห้องต่อเติมเอง
+          if (n === 7) px(wx + 4, y + 1, 2, 2, lit("#f4f8fb")); // จานดาวเทียม
+        }
+        px(x + (w >> 1) - 3, 56, 7, 8, lit("#5b6270")); px(x + (w >> 1) - 2, 57, 5, 7, lit("#3d4356")); px(x + (w >> 1) - 5, 54, 11, 2, lit(shade));
+      };
+      const tall = [8 + c.pick(4, 2), 9 + c.pick(5, 2), 7 + c.pick(6, 3)];
+      slab(2, 38, tall[0], 1); slab(57, 30, tall[1], 2); slab(99, 32, tall[2], 3);
+      if (c.pick(7, 2)) { px(86, 27, 14, 4, lit("#8a8f98")); px(86, 24, 14, 1, lit("#8a8f98")); for (let x = 87; x < 100; x += 3) px(x, 25, 1, 2, lit("#8a8f98")); } // สะพานลอยฟ้าเชื่อมตึกแบบ Nutsubidze
+      tree(px, c, 92, 64, 4 + c.pick(8, 2), "#6fae58"); tree(px, c, 43, 64, 4, "#4f8f4f");
+    },
+    move(px, c, t) {
+      if (!c.rain && !c.snow) [[3, 0], [58, 1], [100, 2]].forEach(([x, k]) => ["#f4f0e4", "#e0605a", "#7cb7e8", "#f2c14b"].forEach((col, i) => px(x + 7 + i * 5 + Math.round(Math.sin(t * 1.7 + i + k) * 0.6), 32 + k * 5 + c.pick(k + 11, 2) * 5, 3, 4, c.lit(col)))); // ผ้าตากหน้าระเบียง
+      if (c.dark) for (let i = 0; i < 5; i++) { const k = Math.floor(t / 3 + i * 0.4) + i * 7; px(4 + scatter(k, 3, 4) * 7, 62 - 5 * (2 + scatter(k, 5, 6)), 5, 3, Math.floor(t * 8 + i) % 5 ? "#8fd0ff" : "#c9e8ff"); } // แสงทีวี
+      const a = Math.sin(t * 2.1) * 4; // ชิงช้าในลาน
+      px(80, 50, 1, 14, c.lit("#d8393b")); px(94, 50, 1, 14, c.lit("#d8393b")); px(80, 50, 15, 1, c.lit("#d8393b"));
+      for (let i = 0; i < 9; i++) { px(85 + a * i / 9, 51 + i, 1, 1, c.lit("#8a939e")); px(90 - a * i / 9, 51 + i, 1, 1, c.lit("#8a939e")); }
+      px(84 + a, 60, 3, 1, c.lit("#f2c14b")); px(89 - a, 60, 3, 1, c.lit("#5aa9e0")); px(84 + a, 56, 2, 4, c.lit("#6cc08b")); px(84 + a, 54, 2, 2, c.lit("#e8b48c"));
+    } },
+
+  modern: { name: "New district", hills: "mast blocks",
+    paint(px, c) {
+      const { lit, glass, dark } = c, skins = [["#4f8fb8", "#7cc4e6"], ["#5a7f8f", "#a9d3d6"], ["#7a86a8", "#b3c1e6"], ["#4a8f88", "#8fdccf"]];
+      const tower = (x, w, top, k) => {
+        const [frame, pane] = skins[c.pick(k, 4)], mode = c.pick(k + 5, 3);
+        px(x, top, w, 64 - top, lit(frame));
+        grid(px, x + 1, top + 2, Math.floor((w - 1) / 4), Math.floor((58 - top) / 4), 4, 4, mode === 1 ? 4 : 3, mode === 2 ? 2 : 3, (i, r) => dark ? (scatter(i + r * 7, c.seed + k, 5) < 2 ? glass : lit(frame)) : mix(lit(pane), "#ffffff", ((i + r) % 5 === 0) * 0.4));
+        px(x + w - 2, top, 2, 64 - top, mix(lit(frame), INK, 0.2)); px(x, top - 1, w, 1, lit("#f4f8fb"));
+        px(x + 1, 58, w - 2, 6, c.dark ? "#ffe9b0" : lit("#d8f2fa")); px(x, 57, w, 1, lit("#f4f8fb")); if (c.snow) px(x, top - 2, w, 1, c.white);
+      };
+      const h = i => c.pick(i + 20, 10);
+      tower(3, 17, 14 + h(1), 1); tower(22, 18, 24 + h(2), 2); tower(56, 15, 8 + h(3), 3); tower(73, 17, 22 + h(4), 4);
+      for (let y = 30 + h(5); y < 60; y += 6) { px(100, y, 30, 1, lit("#b9b0a4")); [100, 109, 119, 129].forEach(x => px(x, y, 1, 6, lit("#a39a8e"))); } px(100, 60, 31, 4, lit("#c9443f")); for (let x = 100; x < 131; x += 6) px(x, 60, 3, 4, lit("#f4f0e4")); // ตึกกำลังก่อสร้าง
+      [44, 95].forEach((x, i) => tree(px, c, x, 64, 4 + i, "#6fae58"));
+    },
+    move(px, c, t) { // ปั้นจั่น
+      const y = c.lit("#f2c14b"), reach = 12 + (Math.sin(t * 0.35) + 1) * 11, drop = 8 + (Math.sin(t * 0.8) + 1) * 7;
+      for (let i = 0; i < 56; i++) { px(103, 8 + i, 1, 1, y); px(106, 8 + i, 1, 1, y); if (i % 4 === 0) px(103, 8 + i, 4, 1, y); }
+      px(80, 8, 50, 1, y); px(80, 5, 50, 1, y); for (let x = 80; x < 130; x += 4) px(x, 6, 1, 2, y); px(124, 9, 6, 5, c.lit("#8a939e")); px(102, 9, 6, 4, c.lit("#f4f8fb"));
+      const hx = 103 - reach; for (let i = 0; i < drop; i++) px(hx, 9 + i, 1, 1, INK); px(hx - 3, 9 + drop, 7, 2, c.lit("#c98a5e"));
+      if (Math.floor(t) % 2) px(80, 4, 1, 1, "#ff5a4d");
+      const on = Math.floor(t / 2) % 3; px(24, 48, 14, 7, INK); px(25, 49, 12, 5, ["#ff8fb0", "#8fe3d6", "#ffe07a"][on]); px(27 + on * 3, 50, 3, 3, "#ffffff"); // จอโฆษณา
+    } },
+
+  houses: { name: "Garden houses", hills: "town", lamp: false,
+    paint(px, c) {
+      const { lit, glass, white } = c, roofs = ["#b9533c", "#5a8f6f", "#4f7fae", "#8f5a4a", "#a9443f"], brick = lit("#c98a6a");
+      const house = (x, w, k) => {
+        const [wall, shade] = OLD_WALLS[c.pick(k, 6)], top = 34 + c.pick(k + 5, 5), roof = c.snow ? white : lit(roofs[c.pick(k + 9, 5)]);
+        px(x, top, w, 60 - top, lit(wall)); px(x + w - 3, top, 3, 60 - top, lit(shade));
+        for (let i = 0; i < 8; i++) px(x - 3 + i * 1.6, top - 1 - i, w + 6 - i * 3.2, 1, roof);
+        px(x + w - 9, top - 12, 4, 7, lit("#9b4a37"));
+        [4, w - 12].forEach(d => { px(x + d, top + 5, 7, 8, lit("#f1e6cd")); px(x + d + 1, top + 6, 5, 6, glass); px(x + d + 3, top + 6, 1, 6, lit("#f1e6cd")); });
+        return { x: x + w - 7, y: top - 14 };
+      };
+      house(6, 32, 1); house(60, 28, 2); house(101, 28, 3);
+      for (let x = 0; x < 131; x += 1) if (x < 13 || (x > 26 && x < 66) || (x > 78 && x < 131)) px(x, 53, 1, 11, x % 9 ? brick : lit("#a96a4c")); // รั้วอิฐ
+      px(26, 52, 40, 1, lit("#e2d2b8")); px(78, 52, 53, 1, lit("#e2d2b8")); px(0, 52, 14, 1, lit("#e2d2b8"));
+      [14, 66].forEach(x => { px(x, 48, 12, 16, lit(["#3f7f6f", "#4f6f9f", "#6d4a8a"][c.pick(14, 3)])); for (let i = 1; i < 12; i += 3) px(x + i, 47, 1, 16, lit("#2b2738")); px(x, 55, 12, 1, lit("#e9c25a")); }); // ประตูเหล็ก
+      px(27, 40, 1, 24, lit("#7d4a2c")); px(57, 40, 1, 24, lit("#7d4a2c")); for (let x = 26; x < 60; x++) px(x, 38 + (x * 7) % 3, 1, 2 + (x * 5) % 4, leaf(c, "#5f9a4a")); if (!c.snow) for (let x = 29; x < 58; x += 5) px(x, 43, 2, 3, lit("#7a4a9a")); // ซุ้มองุ่น
+      px(92, 38, 2, 16, lit("#6b4a33")); [[88, 34], [93, 31], [97, 36], [90, 40]].forEach(([x, y]) => { px(x - 3, y, 7, 4, c.snow ? white : leaf(c, "#7f8f3f")); }); grid(px, 86, 35, 5, 2, 3, 5, 2, 2, lit("#ff8a2f")); // ต้นลูกพลับ
+    },
+    move(px, c, t) {
+      [1, 2, 3].forEach(k => { const [x, w] = [[6, 32], [60, 28], [101, 28]][k - 1], top = 34 + c.pick(k + 5, 5); if (k !== 2) steam(px, c, x + w - 8, top - 15, t, k); });
+      const x = 104 + Math.round(Math.sin(t * 0.5) * 8), peck = Math.floor(t * 3) % 4 === 0; // ไก่
+      [[x, "#f4f0e4"], [x + 11, "#c98a4e"]].forEach(([h, col], i) => { const p = peck !== !!i; px(h, 60, 4, 3, c.lit(col)); px(h + 3, 58 + (p ? 3 : 0), 2, 2, c.lit(col)); px(h + 5, 59 + (p ? 3 : 0), 1, 1, AMBER); px(h + 3, 57 + (p ? 3 : 0), 1, 1, "#e0302f"); px(h + 1, 63, 1, 1, AMBER); });
+      const wag = Math.floor(t * 6) % 2; px(32, 50, 5, 3, c.lit("#5a4a42")); px(36, 48, 3, 3, c.lit("#5a4a42")); px(38, 49, 2, 1, c.lit("#5a4a42")); px(31, 48 + wag, 1, 2, c.lit("#5a4a42")); // หมาบนรั้ว
+    } },
+
+  country: { name: "Countryside", hills: "vines jvari", wide: true, lamp: false, ground: "dirt", cars: ["tractor", "car", "tractor", "minibus"], hero: 0,
+    paint(px, c) {
+      const { lit, glass, white } = c, grass = leaf(c, "#86b35a"), wood = lit("#7d4a2c");
+      px(-150, 46, 480, 18, grass); px(-150, 46, 480, 1, c.snow ? white : lit("#a6cb70"));
+      for (let r = 0; r < 3; r++) for (let x = -148; x < 320; x += 6) if (x < -4 || x > 62) { px(x + r * 2, 44 + r * 6, 1, 6, wood); px(x - 1 + r * 2, 44 + r * 6, 4, 3, leaf(c, "#4f8f3f")); if (!c.snow && (x + r) % 4 === 0) px(x + r * 2, 47 + r * 6, 1, 2, lit("#7a4a9a")); } // แถวองุ่น
+      const roof = c.snow ? white : lit(["#b9533c", "#8f5a4a", "#5a8f6f"][c.pick(1, 3)]); // บ้านไร่
+      px(4, 34, 34, 28, lit(["#efd9b0", "#e8c9a0", "#d9dcc0"][c.pick(2, 3)])); px(4, 50, 34, 12, lit("#b9a98c")); grid(px, 5, 52, 6, 3, 6, 4, 4, 2, lit("#a3937a"));
+      for (let i = 0; i < 9; i++) px(1 + i * 1.8, 33 - i, 40 - i * 3.6, 1, roof); px(28, 20, 4, 8, lit("#9b4a37"));
+      [8, 18, 28].forEach(x => { px(x, 37, 6, 9, wood); px(x + 1, 38, 4, 7, glass); }); px(2, 48, 38, 2, wood); for (let x = 2; x < 40; x += 3) px(x, 43, 1, 5, wood); px(2, 43, 38, 1, wood); px(16, 53, 8, 9, wood);
+      dome(px, 78, 62, 9, lit("#e2bf5a"), 13); px(78, 47, 1, 3, wood); [[72, 56], [76, 52], [81, 57]].forEach(([x, y]) => px(x, y, 4, 1, lit("#c49a38"))); // กองฟาง
+      if (c.pick(3, 2)) church(px, c, 114, 48, lit("#d9c08a"), c.snow ? white : lit("#8f5a4a")); else { px(106, 24, 13, 26, lit("#b9a98c")); px(115, 24, 4, 26, lit("#97866f")); [106, 111, 116].forEach(x => px(x, 21, 3, 3, lit("#b9a98c"))); px(111, 30, 2, 5, INK); px(111, 40, 2, 4, INK); } // โบสถ์หรือหอหิน
+      for (let x = 42; x < 131; x += 9) { px(x, 57, 1, 7, wood); px(x, 59, 9, 1, wood); px(x, 62, 9, 1, wood); }
+    },
+    move(px, c, t) {
+      steam(px, c, 29, 17, t);
+      const graze = k => Math.floor(t * 0.6 + k) % 3 ? 3 : 0; // วัวกับแกะ
+      const cow = (x, k) => { px(x, 52, 11, 5, c.lit("#f4f0e4")); px(x + 2, 52, 3, 3, c.lit("#5a4038")); px(x + 7, 53, 3, 3, c.lit("#5a4038")); px(x + 11, 50 + graze(k), 4, 4, c.lit("#f4f0e4")); px(x + 14, 52 + graze(k), 1, 2, c.lit("#e8a0a0")); [1, 3, 8, 10].forEach(d => px(x + d, 57, 1, 3, c.lit("#5a4038"))); px(x - 1, 52 + Math.floor(t * 2 + k) % 3, 1, 3, c.lit("#5a4038")); };
+      const sheep = (x, k) => { px(x, 54, 8, 4, c.lit("#fbf7ee")); px(x + 1, 53, 6, 1, c.lit("#fbf7ee")); px(x + 7, 53 + graze(k), 3, 3, c.lit("#3d3540")); px(x + 1, 58, 1, 2, c.lit("#3d3540")); px(x + 6, 58, 1, 2, c.lit("#3d3540")); };
+      if (c.pick(5, 2)) { cow(88 + Math.sin(t * 0.12) * 4, 0); sheep(56, 1); } else { sheep(54, 0); sheep(90, 1); sheep(102 + Math.sin(t * 0.15) * 3, 2); }
+    } },
+};
 
 // ═════════════ สภาพอากาศ (Open-Meteo) ═════════════
 const CACHE_KEY = "tbilisi-bus-weather";
@@ -515,6 +1122,12 @@ function currentTheme() {
   };
 }
 
+// ฉากตามที่ตั้งของป้ายที่เลือก โหมด Demo เลือกสถานที่เองได้
+function currentPlace() {
+  const at = state.stop ? placeOf(state.stop) : { place: "old", zone: "old", seed: 1 };
+  return state.mode === "demo" && state.demo.place ? { ...at, place: state.demo.place } : at;
+}
+
 // อุณหภูมิสมมุติของโหมด Demo
 const DEMO_TEMP = { morning: 14, day: 24, evening: 19, night: 11 };
 const DEMO_TEMP_SHIFT = { clear: 0, cloudy: -3, rain: -6, snow: -25 };
@@ -561,6 +1174,8 @@ const SPRITES = {
     "....www....", "..wwwwww...", ".wwwwwwwww.", "wwwwwwwwwww", ".ggggggggg.", "...........",
     ".s...s...s.", "...........", "...s...s...", "...........", ".s...s...s.",
   ],
+  dog:  ["......ad.", "......ddn", "d.....dd.", "ddddddd..", ".dddddd..", ".d.d.d.d."],
+  dog2: ["......ad.", "d.....ddn", ".d....dd.", "ddddddd..", ".dddddd..", ".d.d.d.d."],
   cat:  ["k.k....", "kkk...k", "kyk...k", "kkkkkk.", ".kkkkk.", ".k.k.k."],
   cat2: ["k.k....", "kkk....", "kyk..kk", "kkkkkk.", ".kkkkk.", ".k.k.k."],
   cat3: ["k.k....", "kkk...k", "kkk...k", "kkkkkk.", ".kkkkk.", ".k.k.k."],
@@ -585,7 +1200,7 @@ const makeCanvas = (w, h) => Object.assign(document.createElement("canvas"), { w
 function pen(ctx, dx = 0, dy = 0) {
   const px = (x, y, w, h, color) => {
     ctx.fillStyle = color;
-    ctx.fillRect(Math.round(x + dx), Math.round(y + dy), w, h);
+    ctx.fillRect(Math.round(x + dx), Math.round(y + dy), Math.max(1, Math.round(w)), Math.max(1, Math.round(h)));
   };
   px.sprite = (name, x, y, inks = INKS) => SPRITES[name].forEach((row, r) =>
     [...row].forEach((c, i) => { if (c !== ".") px(x + i, y + r, 1, 1, inks[c]); }));
@@ -593,7 +1208,7 @@ function pen(ctx, dx = 0, dy = 0) {
 }
 
 // ═════════════ ฉาก ═════════════
-// พิกัดในฉากเหมือน widget ทุกอย่าง: พื้นทางเท้าอยู่ที่ y = 64, บ้านหลังแรก x = 3–40
+// พิกัดในฉากเหมือน widget ทุกอย่าง: พื้นทางเท้าอยู่ที่ y = 64
 const sceneEl = document.getElementById("scene");
 const screenCtx = sceneEl.getContext("2d");
 const still = matchMedia("(prefers-reduced-motion: reduce)");
@@ -602,11 +1217,14 @@ let T = null;          // สีของธีมปัจจุบัน
 let layers = null;     // ภาพนิ่ง 3 ชั้น: ท้องฟ้า, เขา, ถนน
 let fade = null;       // ภาพก่อนเปลี่ยนธีม ใช้ละลายแบบ dither
 
-function makeTheme({ phase, sky }) {
+function makeTheme({ phase, sky, place, zone, seed }) {
   const P = PHASES[phase];
   const bands = P.sky.map(c => mix(c, P.grey, GREY_AMOUNT[sky]));
   return {
-    phase, sky, bands,
+    phase, sky, bands, place, zone, seed,
+    white: mix("#f4fbff", P.tint, P.dim), far: bands[2],
+    flood: color => mix(color, P.tint, P.dim * 0.55), // อาคารสำคัญมีไฟส่องตอนค่ำ
+    pick: (i, n) => scatter(i, seed, n), // เลขสุ่มประจำป้าย
     dark: phase === "night" || phase === "evening",
     snow: sky === "snow", rain: sky === "rain",
     lit: color => mix(color, P.tint, P.dim), // ย้อมสีวัตถุตามช่วงเวลา
@@ -616,7 +1234,8 @@ function makeTheme({ phase, sky }) {
 }
 
 const farHill = x => hillHeight() * 0.9 + 7 * Math.sin((x - view.ox + 12) / 24) + 2 * Math.sin((x - view.ox) / 7);
-const nearHill = x => hillHeight() * 0.7 + 4 * Math.sin((x - view.ox + 60) / 17);
+const onHills = what => PLACES[T.place].hills.includes(what);
+const nearHill = x => hillHeight() * (onHills("low") ? 0.36 : 0.7) + 4 * Math.sin((x - view.ox + 60) / 17);
 const hillHeight = () => Math.max(24, Math.min(68, (view.G - view.head) * 0.6));
 
 function paintSky() {
@@ -680,31 +1299,46 @@ function paintHills() {
   // เขา Mtatsminda กับเสาโทรทัศน์
   const far = mix(lit(snow ? "#b9cdd0" : "#6d9a86"), bands[2], 0.4);
   for (let x = 0; x < W; x++) px(x, G - Math.round(farHill(x)), 1, 90, far);
-  const b = G - Math.round(farHill(ox + 46)), mast = lit("#d8dde2");
-  px(ox + 46, b - 22, 1, 23, mast);
-  px(ox + 45, b - 14, 3, 2, mast);
-  px(ox + 45, b - 7, 3, 1, mast);
-  px(ox + 44, b - 3, 1, 5, mast);
-  px(ox + 48, b - 3, 1, 5, mast);
+  if (onHills("mast")) {
+    const b = G - Math.round(farHill(ox + 46)), mast = lit("#d8dde2");
+    px(ox + 46, b - 22, 1, 23, mast);
+    px(ox + 45, b - 14, 3, 2, mast);
+    px(ox + 45, b - 7, 3, 1, mast);
+    px(ox + 44, b - 3, 1, 5, mast);
+    px(ox + 48, b - 3, 1, 5, mast);
+  }
 
   // เนินเมืองเก่า
   const near = mix(lit(snow ? "#d5e4e6" : "#4f8463"), bands[2], 0.12);
   for (let x = 0; x < W; x++) px(x, G - Math.round(nearHill(x)), 1, 90, near);
 
-  // กระเช้าลอยฟ้า (เส้นสาย)
+  if (onHills("blocks")) for (let i = 0; i < W / 13; i++) { // แฟลตไกลๆ บนเนิน
+    const x = i * 13 + scatter(i, T.seed, 5), h = 9 + scatter(i + 50, T.seed, 12), y = G - Math.round(nearHill(x)), wall = mix(lit("#c9beb0"), near, 0.35);
+    px(x, y - h, 9, h + 6, wall);
+    for (let k = y - h + 2; k < y; k += 3) for (let j = 1; j < 8; j += 3) if (scatter(k + j, i, 3)) px(x + j, k, 1, 1, dark ? glass : mix(wall, INK, 0.25));
+  }
+  if (onHills("jvari")) { // อาราม Jvari บนยอดเขา
+    const x = ox + (T.place === "country" ? 72 : 104), y = G - Math.round(farHill(x)) + 2, stone = mix(lit("#d9c08a"), bands[2], 0.15), roof = snow ? white : mix(lit("#a9743f"), bands[2], 0.15);
+    px(x - 8, y - 7, 17, 9, stone); px(x - 9, y - 8, 19, 2, roof); px(x - 3, y - 14, 7, 7, stone); cone(px, x, y - 14, 4, 5, roof); px(x, y - 21, 1, 2, lit("#e9c25a"));
+    px(x - 1, y - 12, 1, 3, dark ? glass : lit("#7d6a45")); px(x + 1, y - 12, 1, 3, dark ? glass : lit("#7d6a45"));
+  }
+  if (onHills("vines")) for (let x = 0; x < W; x += 3) for (let k = 4; k < 40; k += 5) if ((x + k) % 7) px(x, G - Math.round(nearHill(x)) + k, 2, 2, mix(near, lit(snow ? "#ffffff" : "#8fb84f"), 0.45));
+
+  if (onHills("cable")) { // กระเช้าลอยฟ้า (เส้นสาย)
   const [x1, y1, x2, y2] = cableLine();
   for (let x = x1; x <= x2; x++) px(x, y1 + ((y2 - y1) * (x - x1)) / (x2 - x1), 1, 1, mix(lit("#3d3a4c"), bands[2], 0.25));
 
   px(x1 - 4, y1 - 4, 8, 7, lit("#c9c2b4")); // สถานีกระเช้า
   px(x1 - 5, y1 - 6, 10, 2, snow ? white : lit("#8f4f45"));
+  }
 
   // ป้อม Narikala
   const stone = mix("#d9b27c", T.phase === "night" ? "#3a2b45" : lit("#d9b27c"), 0.5), stoneShade = mix(stone, INK, 0.25);
-  for (let x = 98; x < 131; x++) {
+  if (onHills("fort")) for (let x = 98; x < 131; x++) {
     const y = G - Math.round(nearHill(ox + x));
     px(ox + x, y - 5 - (x % 3 ? 0 : 1), 1, 8, stone);
   }
-  [[96, 13], [110, 10], [124, 14]].forEach(([x, h]) => {
+  if (onHills("fort")) [[96, 13], [110, 10], [124, 14]].forEach(([x, h]) => {
     const y = G - Math.round(nearHill(ox + x + 3));
     px(ox + x, y - h, 7, h + 3, stone);
     px(ox + x + 5, y - h, 2, h + 3, stoneShade);
@@ -715,7 +1349,7 @@ function paintHills() {
 
   // บ้านบนเนิน
   const walls = ["#f0d3a2", "#e8b48c", "#d9c7b0", "#c9d6c4", "#e6a893"];
-  [...Array(Math.ceil(W / 5))].map((_, i) => ({ i, x: (i * 37 + 11) % W, d: 5 + ((i * 13) % 22) }))
+  if (onHills("town")) [...Array(Math.ceil(W / 5))].map((_, i) => ({ i, x: scatter(i, 7, W), d: 4 + scatter(i, 8, 26) }))
     .sort((a, b) => a.d - b.d)
     .forEach(({ i, x, d }) => {
       const y = G - Math.round(nearHill(x)) + d;
@@ -725,13 +1359,14 @@ function paintHills() {
       px(x + 4, y + 2, 2, 2, i % 4 ? glass : near);
     });
 
+  if (!onHills("chapel")) return c;
   // โบสถ์จอร์เจีย หลังคากรวย
-  const cy = G - Math.round(nearHill(ox + 91)) + 2, chapel = lit("#ead3ac"), cone = snow ? white : lit("#7d8f86");
+  const cy = G - Math.round(nearHill(ox + 91)) + 2, chapel = lit("#ead3ac"), tip = snow ? white : lit("#7d8f86");
   px(ox + 86, cy - 7, 11, 9, chapel);
-  px(ox + 85, cy - 9, 13, 2, cone);
+  px(ox + 85, cy - 9, 13, 2, tip);
   px(ox + 89, cy - 16, 5, 7, chapel);
   px(ox + 91, cy - 14, 1, 4, dark ? glass : lit("#8a6a4a"));
-  [5, 5, 3, 3, 1, 1].forEach((w, i) => px(ox + 91 - (w >> 1), cy - 17 - i, w, 1, cone));
+  [5, 5, 3, 3, 1, 1].forEach((w, i) => px(ox + 91 - (w >> 1), cy - 17 - i, w, 1, tip));
   px(ox + 91, cy - 25, 1, 3, lit("#e9c25a"));
   px(ox + 90, cy - 24, 3, 1, lit("#e9c25a"));
   return c;
@@ -745,86 +1380,28 @@ function cableLine() {
 function paintStreet() {
   const { W, H, G, ox } = view, { lit, glass, snow, rain, dark } = T;
   const c = makeCanvas(W, H), ctx = c.getContext("2d"), white = lit("#f4fbff");
-  const wood = lit("#7d4a2c"), beam = lit("#a96a3f");
+  const place = PLACES[T.place], dirt = place.ground === "dirt";
 
-  const houseA = px => { // บ้านทบิลิซิ ระเบียงไม้ฉลุ (หลังเดียวกับ widget)
-    px(5, 31, 33, 33, lit("#efbf8f"));
-    px(35, 31, 3, 33, lit("#d79c6d"));
-    px(3, 28, 37, 3, lit("#b9533c"));
-    px(5, 25, 33, 3, lit("#cf6a4c"));
-    px(28, 20, 4, 6, lit("#9b4a37"));
-    if (snow) { px(5, 24, 33, 2, white); px(3, 27, 37, 1, white); px(28, 19, 4, 1, white); }
-    [9, 18, 27].forEach(x => { px(x, 35, 6, 9, wood); px(x + 1, 36, 4, 8, glass); px(x + 3, 36, 1, 8, wood); });
-    px(4, 33, 35, 1, wood);
-    px(4, 46, 35, 2, wood);
-    px(4, 41, 35, 1, beam);
-    for (let x = 4; x <= 38; x += 2) px(x, 42, 1, 4, beam);
-    [4, 16, 25, 38].forEach(x => px(x, 34, 1, 12, wood));
-    px(8, 51, 14, 13, wood);
-    px(9, 52, 12, 9, glass);
-    px(7, 49, 16, 2, lit("#c9443f"));
-    px(27, 51, 7, 13, wood);
-    px(28, 52, 5, 5, glass);
-  };
-  const houseB = px => { // ตึกสามชั้น ระเบียงกระจกสี (shushabandi)
-    const frame = lit("#f1e6cd"), iron = lit("#3c3a4a");
-    px(59, 14, 27, 50, lit("#7fc0b4"));
-    px(83, 14, 3, 50, lit("#5f9f95"));
-    px(57, 11, 31, 3, frame);
-    px(59, 8, 27, 3, lit("#8f5a4a"));
-    if (snow) { px(59, 7, 27, 2, white); px(57, 10, 31, 1, white); }
-    [62, 70, 78].forEach(x => {
-      px(x, 17, 5, 11, frame); px(x + 1, 18, 3, 9, glass); px(x + 1, 22, 3, 1, frame);
-      px(x - 1, 27, 7, 1, iron);
-      for (let i = 0; i < 7; i += 2) px(x - 1 + i, 24, 1, 3, iron);
-      px(x - 1, 24, 7, 1, iron);
-    });
-    px(59, 31, 27, 16, frame);
-    const stained = ["#e0605a", "#f2c14b", "#5aa9e0", "#6cc08b"];
-    for (let i = 0; i < 6; i++) {
-      px(61 + i * 4, 33, 3, 3, dark ? mix(stained[i % 4], "#ffe9a0", 0.25) : lit(stained[i % 4]));
-      px(61 + i * 4, 37, 3, 5, glass);
-    }
-    px(59, 44, 27, 1, lit("#cdbd9c"));
-    for (let i = 0; i < 27; i += 3) px(59 + i, 49, 3, 3, lit(i % 2 ? "#f4e9d2" : "#3f8f86")); // กันสาดลายทาง
-    px(61, 52, 13, 10, wood); px(62, 53, 11, 8, glass);
-    px(77, 52, 7, 12, wood); px(78, 53, 5, 5, glass);
-  };
-  const houseC = px => { // บ้านสีชมพู มีเถาองุ่น
-    px(98, 28, 32, 36, lit("#e59c8c"));
-    px(127, 28, 3, 36, lit("#c67d70"));
-    px(96, 25, 36, 3, lit("#8f4f45"));
-    px(100, 22, 28, 3, lit("#a9604f"));
-    if (snow) { px(100, 21, 28, 2, white); px(96, 24, 36, 1, white); }
-    [102, 111, 120].forEach(x => { px(x, 31, 6, 9, lit("#f1e6cd")); px(x + 1, 32, 4, 7, glass); px(x + 3, 32, 1, 7, lit("#f1e6cd")); });
-    px(97, 43, 34, 2, lit("#c67d70"));
-    px(101, 49, 7, 15, wood); px(102, 50, 5, 6, glass);
-    px(112, 50, 14, 10, wood); px(113, 51, 12, 8, glass); px(118, 51, 1, 8, wood);
-    px(111, 60, 16, 2, lit("#8f4f45"));
-    const vine = snow ? lit("#9db8a4") : lit("#4f8f4f");
-    for (let x = 97; x < 131; x++) px(x, 41 + ((x * 7) % 3), 1, 2 + ((x * 5) % 4), vine);
-    if (!snow) for (let x = 99; x < 130; x += 7) px(x, 46, 2, 2, lit("#7a4a9a"));
-  };
-
-  // แถวบ้าน ซ้ำออกสองข้างเมื่อจอกว้าง
-  for (let k = -Math.ceil(ox / 131); k * 131 + ox < W; k++) {
-    const px = pen(ctx, ox + k * 131, G - 64);
-    [[90, 4, 34], [88, 8, 42], [89, 6, 38]].forEach(([x, w, y]) => px(x, y, w, 64 - y, lit(snow ? "#8fb0a4" : "#3f7350"))); // ต้นสน
-    houseA(px); houseB(px); houseC(px);
+  // จอกว้างเห็นเลยฉากหลักออกไป เติมด้วยย่านรอบๆ
+  if (!place.wide) for (let k = -Math.ceil(ox / 131); k * 131 + ox < W; k++) {
+    if (k) PLACES[place.side || T.place].paint(pen(ctx, ox + k * 131, G - 64), { ...T, pick: (i, n) => scatter(i, T.seed + k * 31, n) });
   }
+  place.paint(pen(ctx, ox, G - 64), T);
 
   // ทางเท้า ถนน และลานหินด้านหน้า
   const px = pen(ctx, 0, G - 64);
-  px(0, 64, W, 4, snow ? lit("#eaf5fb") : lit("#c9b79c"));
-  for (let x = 6; x < W; x += 12) px(x, 64, 1, 4, lit("#a8957b"));
+  px(0, 64, W, 4, snow ? lit("#eaf5fb") : lit(dirt ? "#b99a6a" : "#c9b79c"));
+  if (!dirt) for (let x = 6; x < W; x += 12) px(x, 64, 1, 4, lit("#a8957b"));
   px(0, 68, W, 22, "#2b2738");
   px(0, 68, W, 1, "#4a4459");
   for (let x = 2; x < W; x += 14) px(x, 79, 7, 1, "#cbb26a");
   if (rain) for (let i = 0; i < W / 20; i++) px((i * 41 + 8) % W, i % 2 ? 72 : 84, 9, 1, "#5f7fa8");
-  const slab = snow ? lit("#e3eff6") : lit("#b7a68e"), joint = snow ? lit("#bfd2de") : lit("#97866f");
+  const yard = T.place === "country" ? ["#86b35a", "#6f9a4a", "#a6cb70"] : T.place === "lake" ? ["#e3cf9a", "#cdb67d", "#f6e8bd"] : ["#b7a68e", "#97866f", "#d8c8ae"];
+  const slab = lit(snow ? "#e3eff6" : yard[0]), joint = lit(snow ? "#bfd2de" : yard[1]);
   px(0, 90, W, H, slab);
-  px(0, 90, W, 2, snow ? white : lit("#d8c8ae"));
-  for (let y = 98, r = 0; y + G - 64 < H; y += 7, r++) {
+  px(0, 90, W, 2, snow ? white : lit(yard[2]));
+  if (dirt) for (let i = 0; i < W * 1.5; i++) px(scatter(i, 1, W), 93 + scatter(i, 2, 90), 1, 2, joint); // หญ้าหรือทราย
+  else for (let y = 98, r = 0; y + G - 64 < H; y += 7, r++) {
     px(0, y, W, 1, joint);
     for (let x = (r % 2) * 6; x < W; x += 12) px(x, y - 6, 1, 6, joint);
   }
@@ -836,6 +1413,7 @@ function paintStreet() {
   p(46, 43, 5, 5, "#2f6fd0");
   p(47, 44, 3, 2, "#f4f7fa");
 
+  if (place.lamp === false) return c;
   // เสาไฟ
   const post = lit("#33303f");
   p(94, 38, 1, 27, post); p(93, 64, 3, 1, post); p(92, 37, 5, 1, post);
@@ -849,7 +1427,6 @@ function paintStreet() {
 }
 
 // ───────────── ส่วนที่เคลื่อนไหว ─────────────
-const LAUNDRY = [[41, "#f4f0e4", 3, 5], [45, "#e0605a", 4, 4], [50, "#7cb7e8", 3, 6], [54, "#f2c14b", 3, 4]];
 const COATS = ["#e07a5f", "#5b8fd6", "#8f6bc2", "#4fa383", "#d9a441"];
 
 function drawBus(x, route, moving, t) {
@@ -885,6 +1462,11 @@ const VEHICLES = {
     px(4, 77, 9, 1, c(color)); px(3, 78, 11, 3, c(color)); px(4, 78, 4, 3, T.dark ? "#ffe08a" : "#cfeaf2"); px(9, 78, 4, 3, T.dark ? "#ffe08a" : "#cfeaf2");
     px(0, 81, 18, 5, c(color)); px(0, 84, 18, 1, mix(c(color), INK, 0.3));
   } },
+  taxi: { w: 18, draw(px, c) { VEHICLES.car.draw(px, c, "#f4f6f8"); px(6, 75, 5, 2, c("#f2c14b")); px(3, 82, 12, 1, c("#f2c14b")); } },
+  tractor: { w: 20, wheels: [], draw(px, c) {
+    px(2, 73, 8, 7, c("#c9443f")); px(3, 74, 6, 4, T.dark ? "#ffe08a" : "#cfeaf2"); px(1, 72, 10, 1, c("#8f2f2f")); px(8, 78, 11, 5, c("#c9443f")); px(16, 73, 1, 5, c("#5b6270"));
+    px(0, 79, 9, 9, "#15121d"); px(3, 82, 3, 3, c("#f2c14b")); px(14, 83, 5, 5, "#15121d"); px(16, 85, 1, 1, c("#f2c14b"));
+  } },
   scooter: { w: 11, draw(px, c, color) {
     px(0, 76, 5, 5, c(color)); px(4, 75, 3, 3, c("#f4f0e4")); px(4, 78, 3, 4, c("#4a5a8a")); px(1, 82, 9, 2, c("#e0504a")); px(8, 78, 1, 5, c("#e0504a"));
   } },
@@ -894,15 +1476,15 @@ let traffic = [], nextCar = 2;
 function drawTraffic(t, dt) {
   const { W, G } = view;
   if (t > nextCar) {
-    const kind = ["minibus", "car", "car", "scooter"][Math.floor(Math.random() * 4)];
-    traffic.push({ kind, x: -30, v: 26 + Math.random() * 16, color: COATS[Math.floor(Math.random() * COATS.length)] });
+    const kind = (PLACES[T.place].cars || ["minibus", "car", "car", "scooter"])[Math.floor(Math.random() * 4)];
+    traffic.push({ kind, x: -30, v: kind === "tractor" ? 13 : 26 + Math.random() * 16, color: COATS[Math.floor(Math.random() * COATS.length)] });
     nextCar = t + 5 + Math.random() * 8;
   }
   traffic = traffic.filter(v => (v.x += v.v * dt) < W + 8);
   for (const v of traffic) {
     const spec = VEHICLES[v.kind], px = pen(screenCtx, Math.round(v.x), G - 64);
     spec.draw(px, T.lit, v.color);
-    const wheels = v.kind === "scooter" ? [1, 7] : [3, spec.w - 7];
+    const wheels = spec.wheels || (v.kind === "scooter" ? [1, 7] : [3, spec.w - 7]);
     wheels.forEach(x => { px(x, 84, 4, 4, "#15121d"); px(x + 1 + Math.floor(t * 8 + x) % 2, 85, 1, 1, "#b8bfca"); });
     if (T.dark) { px(spec.w, 82, 4, 2, "#8a7c4e"); px(spec.w + 4, 83, 3, 2, "#5c5344"); }
   }
@@ -994,30 +1576,24 @@ function drawFrame(now, t, dt) {
 
   ctx.drawImage(layers.hills, 0, 0);
   // ไฟแดงยอดเสา และกระเช้า
-  if (Math.floor(t) % 2 === 0) px(ox + 46, G - Math.round(farHill(ox + 46)) - 23, 1, 1, "#ff5a4d");
+  if (onHills("mast") && Math.floor(t) % 2 === 0) px(ox + 46, G - Math.round(farHill(ox + 46)) - 23, 1, 1, "#ff5a4d");
+  if (onHills("cable")) {
   const [x1, y1, x2, y2] = cableLine();
   const ride = (Math.sin(t / 9) + 1) / 2, gx = x1 + (x2 - x1) * ride, gy = y1 + (y2 - y1) * ride;
   px(gx, gy + 1, 1, 2, lit("#3d3a4c"));
   px(gx - 2, gy + 3, 5, 4, lit("#e0504a"));
   px(gx - 1, gy + 4, 3, 1, dark ? "#ffe08a" : "#d8f2fa");
+  }
+  const place = PLACES[T.place];
+  if (place.behind) place.behind(p, T, t);
 
   ctx.drawImage(layers.street, 0, 0);
 
-  // ควันจากปล่องไฟ
-  if (phase !== "day" || snow) for (let i = 0; i < 4; i++) {
-    const u = (t * 0.35 + i / 4) % 1;
-    px(ox + 29 + Math.sin(u * 5 + i) * 2 + u * 5, G - 64 + 17 - u * 16, 2 + (u > 0.5), 2, mix(lit("#ffffff"), bands[2], 0.25 + u * 0.5));
-  }
-  // ราวตากผ้า เก็บตอนฝนหรือหิมะตก
-  for (let x = 38; x < 59; x++) p(x, 33 + Math.round(Math.sin(((x - 38) / 20) * Math.PI) * 2), 1, 1, lit("#4a4459"));
-  if (!rain && !snow) LAUNDRY.forEach(([x, color, w, h], i) => {
-    const sway = Math.round(Math.sin(t * 1.6 + i) * 0.7);
-    p(x, 35, w, 2, lit(color));
-    p(x + sway, 37, w, h - 2, lit(color));
-  });
+  place.move(p, T, t);
 
   const nap = Math.floor(t * 2) % 14;
-  p.sprite(nap === 3 ? "cat3" : nap > 9 && nap % 2 ? "cat2" : "cat", 41, 60);
+  if (T.pick(9, 5) < 3) p.sprite(nap === 3 ? "cat3" : nap > 9 && nap % 2 ? "cat2" : "cat", 41, 60);
+  else p.sprite(nap > 7 && nap % 2 ? "dog2" : "dog", 39, 59, { d: lit(T.pick(10, 2) ? "#c98a4e" : "#e8dcc4"), n: INK, a: "#ffd84d" }); // หมาข้างถนนทบิลิซิ ติดป้ายหูแล้ว
 
   // คนอยู่หลังรถ จึงวาดก่อนรถ โดยใช้สถานะรถจากเฟรมก่อนหน้า
   drawRider(t, parkedFor);
@@ -1084,9 +1660,9 @@ function rebuildScene() {
     head: Math.ceil(header.bottom / PX),
     safeTop: Math.round(parseFloat(getComputedStyle(ui).paddingTop) / PX),
   };
-  const th = currentTheme();
+  const th = { ...currentTheme(), ...currentPlace() };
   const same = Object.keys(next).every(k => next[k] === view[k]);
-  if (same && T && T.phase === th.phase && T.sky === th.sky) return;
+  if (same && T && ["phase", "sky", "place", "zone", "seed"].every(k => T[k] === th[k])) return;
 
   if (T && W === view.W && H === view.H) startFade();
   else {
@@ -1105,7 +1681,7 @@ function rebuildScene() {
   pen(icon).sprite(T.sky !== "clear" ? T.sky : T.phase === "night" ? "moon" : "sun", 0, 0);
   const names = { clear: "Clear sky", cloudy: "Cloudy", rain: "Rain", snow: "Snow" };
   document.getElementById("skyname").textContent = names[T.sky];
-  sceneEl.setAttribute("aria-label", `Pixel art street in Tbilisi, ${T.phase}, ${names[T.sky].toLowerCase()}`);
+  sceneEl.setAttribute("aria-label", `Pixel art of ${PLACES[T.place].name}, Tbilisi, ${T.phase}, ${names[T.sky].toLowerCase()}`);
   drawFrame(Date.now(), sceneTime, 0);
 }
 
@@ -1147,6 +1723,7 @@ function renderInfo() {
   // LIVE = เวลาจาก API จริง, DEMO (Fallback) = API ใช้ไม่ได้ พร้อมบอกสาเหตุบรรทัดล่าง
   setText($("live"), !state.busReady ? "Loading" : state.live ? "LIVE" : demo ? "DEMO" : "DEMO (Fallback)");
   $("live").className = state.busReady && state.live ? "on" : "";
+  $("via").hidden = !(state.live && CONFIG.CITY_ARRIVALS_URL);
   setText($("note"), state.busReady && !state.live && !demo ? state.why
     : state.weatherFailed && !demo ? "Weather offline"
     : state.updated ? `Updated ${hhmm(state.updated)}` : "");
@@ -1223,11 +1800,11 @@ async function loadBuses() {
   if (!state.stop) return;
   const run = ++busRun, demo = state.mode === "demo";
   state.busAt = Date.now();
-  const { live, why, arrivals } = await fetchArrivals(state.stop.id, { demoSpeed: demo ? CONFIG.DEMO_SPEED : 0 });
+  const { live, why, arrivals, at } = await fetchArrivals(state.stop.id, { demoSpeed: demo ? CONFIG.DEMO_SPEED : 0 });
   if (run !== busRun) return; // สลับป้ายหรือโหมดไปแล้วระหว่างรอ
   const now = Date.now(), old = live === state.live ? state.buses : [];
   Object.assign(state, {
-    buses: mergeArrivals(old, arrivals, now), live, why, updated: new Date(now), busReady: true, busAt: now,
+    buses: mergeArrivals(old, arrivals, now), live, why, updated: new Date(at || now), busReady: true, busAt: now,
   });
   renderBoard(); renderInfo();
 }
@@ -1314,7 +1891,7 @@ function tick() {
   // รถออกจากป้ายแล้ว หรือครบรอบ ดึงรายการใหม่
   const left = state.buses.filter(b => !b.gone && now - b.eta >= STOP_MS);
   left.forEach(b => { b.gone = true; });
-  if (state.stop && (left.length || now - state.busAt > CONFIG.BUS_REFRESH_SEC * 1000)) loadBuses();
+  if (state.stop && !document.hidden && (left.length || now - state.busAt > CONFIG.BUS_REFRESH_SEC * 1000)) loadBuses();
   // ถามทุกนาที แต่ fetchWeather จะยิง API จริงเมื่อ cache เกิน 10 นาทีเท่านั้น
   if (now - weatherAt > 60000) { weatherAt = now; loadWeather(); }
 }
@@ -1332,16 +1909,24 @@ $("prev").addEventListener("click", () => step(-1));
 $("next").addEventListener("click", () => step(1));
 
 $("mode").addEventListener("change", e => {
-  if (e.target.value === "demo") state.demo = { ...currentTheme() }; // เริ่มจากธีมที่เห็นอยู่
+  if (e.target.value === "demo") state.demo = { ...currentTheme(), place: "" }; // เริ่มจากธีมที่เห็นอยู่
   state.mode = e.target.value;
   const demo = state.mode === "demo";
   $("demo").hidden = !demo;
   document.body.classList.toggle("is-demo", demo);
-  if (demo) for (const k of ["phase", "sky"]) $("demo").elements[k].value = state.demo[k];
+  if (demo) for (const k of ["phase", "sky", "place"]) $("demo").elements[k].value = state.demo[k];
   Object.assign(state, { buses: [], busReady: false });
   loadBuses(); renderInfo(); rebuildScene();
 });
+[["", "This stop"], ...Object.entries(PLACES).map(([key, p]) => [key, p.name])].forEach(([value, text]) => {
+  const item = document.createElement("label"), input = document.createElement("input"), span = document.createElement("span");
+  Object.assign(input, { type: "radio", name: "place", value });
+  span.textContent = text;
+  item.append(input, span);
+  $("places").append(item);
+});
 $("demo").addEventListener("change", e => {
+  if (e.target.name === "place") e.target.parentElement.scrollIntoView({ inline: "center", block: "nearest", behavior: "smooth" });
   state.demo = { ...state.demo, [e.target.name]: e.target.value };
   renderInfo(); rebuildScene();
 });
