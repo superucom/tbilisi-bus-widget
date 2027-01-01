@@ -35,7 +35,7 @@ const CONFIG = {
   API_TIMEOUT_MS: 6000,
   BUS_REFRESH_SEC: 30,     // ดึงเวลารถใหม่ทุกกี่วินาที
   BUS_STOP_SEC: 8,         // รถจอดที่ป้ายนานกี่วินาที (แถวขึ้นคำว่า NOW)
-  MAX_ROWS: 4,
+  MAX_ROWS: 20,            // แสดงรถได้มากสุดกี่คัน (เห็นทีละ 4 แถว ที่เหลือเลื่อนดู)
   WEATHER_CACHE_MIN: 10,   // ใช้อากาศจาก localStorage ซ้ำได้กี่นาที
   WEATHER_STALE_MIN: 60,   // ถ้าเน็ตหลุด ยอมใช้ข้อมูลเก่าได้ไม่เกินกี่นาที
   DEMO_SPEED: 10,          // โหมด Demo ให้รถมาถี่ขึ้นกี่เท่า
@@ -117,17 +117,36 @@ header .now { flex: none; grid-template-columns: 33px auto; column-gap: 10px; }
 #strip a[hidden] { display: none; }
 #strip a { flex: none; padding: 0 14px; font-size: 18px; line-height: 45px; color: var(--soft); white-space: nowrap; }
 
-#board { grid-area: board; position: relative; list-style: none; }
-#board::after { /* ขาตั้งบอร์ด */
+#buses { grid-area: board; position: relative; }
+#board { /* เห็นทีละ --rows แถว ที่เหลือปัดขึ้นดู หยุดตรงแถวพอดีเสมอ */
+  list-style: none; max-height: calc(var(--rows, 4) * 45px); overflow-y: auto; overscroll-behavior: contain;
+  scroll-snap-type: y mandatory; scrollbar-width: none;
+}
+#board::-webkit-scrollbar { display: none; }
+#more {
+  display: block; width: 100%; height: 36px; padding: 0 12px; border: 0; border-top: 3px solid var(--accent); background: none;
+  color: var(--cream); font: inherit; font-size: 21px; line-height: 33px; text-align: center; white-space: nowrap; overflow: hidden; cursor: pointer;
+}
+#more[hidden] { display: none; }
+#more:active { background: var(--row); }
+#more:focus-visible { outline: 3px solid var(--green); outline-offset: -4px; }
+#more::before { /* ลูกศร 8-bit */
+  content: ""; display: inline-block; width: 15px; height: 9px; margin-right: 9px; vertical-align: 2px; background: var(--amber);
+  clip-path: polygon(0 0, 100% 0, 100% 33.3%, 80% 33.3%, 80% 66.6%, 60% 66.6%, 60% 100%, 40% 100%, 40% 66.6%, 20% 66.6%, 20% 33.3%, 0 33.3%);
+}
+#more.end::before { transform: scaleY(-1); }
+#buses::after { /* ขาตั้งบอร์ด */
   content: ""; position: absolute; z-index: -1; top: 100%; left: 14%; right: 14%; height: 18px;
   border: solid var(--ink); border-width: 0 9px;
 }
-#board li { display: grid; grid-template-columns: 54px minmax(0, 1fr) auto; align-items: center; gap: 12px; height: 45px; padding: 0 12px 0 9px; }
+#board li { display: grid; grid-template-columns: 54px minmax(0, 1fr) auto; align-items: center; gap: 12px; height: 45px; padding: 0 12px 0 9px; scroll-snap-align: start; }
 #board li:nth-child(even) { background: var(--row); }
 #board .route { background: var(--chip, var(--amber)); color: var(--ink); font-size: 27px; line-height: 30px; text-align: center; letter-spacing: .03em; }
 #board .dest { font-size: 26px; line-height: 1.2; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #board .eta { font-size: 34px; color: var(--amber); white-space: nowrap; }
-#board .eta i { font-style: normal; display: inline-block; width: .44em; text-align: center; } /* ตัวเลขกว้างเท่ากัน ไม่กระตุกทุกวินาที */
+.eta small, #roadeta small { font-size: .7em; letter-spacing: .02em; } /* หน่วยเล็กกว่าตัวเลข */
+.eta span, #roadeta span { white-space: nowrap; }
+@media (max-width: 350px) { #board .eta { font-size: 28px; } }
 #board .soon .eta { color: var(--green); }
 #board .here { animation: here 1s steps(2, jump-none) infinite; }
 #board .here .dest, #board .here .eta { color: var(--ink); }
@@ -168,9 +187,9 @@ header .now { flex: none; grid-template-columns: 33px auto; column-gap: 10px; }
 #roadhead h2 { font-size: 26px; line-height: 22px; font-weight: 400; padding: 9px 0 3px; overflow-wrap: break-word; }
 #roadto:focus { outline: none; }
 #roadhead p { grid-column: 2 / 4; font-size: 21px; line-height: 18px; padding-bottom: 9px; color: var(--soft); }
-#roadeta { font-size: 30px; color: var(--amber); white-space: nowrap; }
+#roadeta { font-size: 30px; line-height: 24px; color: var(--amber); text-align: right; width: min-content; justify-self: end; } /* เกินชั่วโมงขึ้นสองบรรทัด ชื่อปลายทางจะได้ไม่ถูกเบียด */
 #roadeta.soon { color: var(--green); }
-@media (max-width: 350px) { #roadhead { column-gap: 9px; } #roadhead h2 { font-size: 22px; line-height: 19px; } #roadeta { font-size: 26px; } }
+@media (max-width: 350px) { #roadhead { column-gap: 9px; } #roadhead h2 { font-size: 22px; line-height: 19px; } #roadeta { font-size: 22px; line-height: 20px; } }
 #roadhead button { grid-area: 1 / 4 / 3 / 5; align-self: stretch; border: 0; background: var(--row); color: var(--cream); font: inherit; font-size: 30px; cursor: pointer; }
 #roadhead button:active { background: var(--accent); color: var(--ink); }
 #roadhead button:focus-visible { outline: 3px solid var(--green); outline-offset: -4px; }
@@ -221,16 +240,18 @@ footer label span { min-width: 76px; }
 #live.on { color: var(--green); }
 
 /* จอเตี้ย (Safari ที่ยังมีแถบที่อยู่, iPhone SE) ลดแถวเพื่อให้เห็นฉาก */
-@media (max-height: 900px) { .is-demo #board li:nth-child(n+3) { display: none; } }
+@media (max-height: 900px) { .is-demo #board { --rows: 2; } }
 @media (max-height: 600px) {
-  #board li:nth-child(n+4), .is-demo #board li:nth-child(n+2) { display: none; }
+  #board { --rows: 3; }
+  .is-demo #board { --rows: 1; }
+  .is-demo #more { display: none; } /* ที่ไม่พอ เก็บไว้ให้ฉาก */
 }
 @media (max-width: 350px) { header .plate { padding-inline: 9px; } header { gap: 6px; } header p { font-size: 18px; } footer label span { min-width: 64px; } }
 /* แนวนอน: บอร์ดไปอยู่ขวาแบบเดียวกับ widget */
 @media (orientation: landscape) and (max-height: 500px) {
   #ui { max-width: none; column-gap: 12px; grid-template: "head head" auto "near board" auto "demo board" 1fr "foot board" auto / minmax(0, 1fr) minmax(0, 350px); }
-  #board { align-self: end; }
-  #board li:nth-child(n+1), .is-demo #board li:nth-child(n+1) { display: grid; }
+  #buses { align-self: end; }
+  #board, .is-demo #board { --rows: 4; }
   #demo { align-self: end; }
 }
 @media (prefers-reduced-motion: reduce) { #board .here { animation: none; background: var(--green); } }
@@ -264,7 +285,10 @@ footer label span { min-width: 76px; }
     <button type="button" id="next" aria-label="Farther stop">&gt;</button>
   </nav>
 
-  <ul id="board" class="plate" aria-label="Next buses"><li class="note">Loading buses</li></ul>
+  <div id="buses" class="plate">
+    <ul id="board" aria-label="Next buses"><li class="note">Loading buses</li></ul>
+    <button type="button" id="more" hidden></button>
+  </div>
 
   <form id="demo" class="plate" hidden>
     <fieldset>
@@ -1865,14 +1889,42 @@ function renderStops() {
   $("next").disabled = at < 0 || at >= stops.length - 1;
 }
 
+// แหล่งข้อมูลบอกเป็นนาทีเต็ม จึงแสดงแค่นาที เหลือไม่ถึง 1 นาที = NOW (เหมือน widget)
+// ~ = เวลาตามตาราง ยังไม่มีสัญญาณจากรถจริง
+function showEta(el, bus, now) {
+  const total = Math.floor(Math.ceil((bus.eta - now) / 1000) / 60), h = Math.floor(total / 60), m = total % 60, about = bus.scheduled ? "~" : "";
+  const parts = total < 1 ? [] : [h && [h, h > 1 ? "Hours" : "Hour"], m && [m, "Min"]].filter(Boolean);
+  const text = parts.length ? about + parts.map(p => p.join(" ")).join(" ") : "NOW";
+  if (el.dataset.text === text) return;
+  el.dataset.text = text;
+  el.innerHTML = parts.length ? about + parts.map(([n, unit]) => `<span>${n}<small> ${unit}</small></span>`).join(" ") : text;
+  el.setAttribute("aria-label", parts.length ? text.replace("~", "") + (about && ", scheduled") : "Arriving now");
+}
+
+const ROW_H = 45; // ตรงกับความสูงแถวใน CSS
+function renderMore() { // แถบใต้บอร์ด: สายที่ยังมองไม่เห็น
+  const board = $("board"), more = $("more"), rows = [...board.querySelectorAll(".route")];
+  const fit = Math.round(board.clientHeight / ROW_H), below = rows.slice(Math.round(board.scrollTop / ROW_H) + fit);
+  more.hidden = rows.length <= fit;
+  more.className = below.length ? "" : "end";
+  const refs = [...new Set(below.map(e => e.textContent))]; // สายเดียวกันมาหลายคัน บอกเลขครั้งเดียว
+  const names = refs.slice(0, innerWidth < 350 ? 4 : 5).join(", ") + (refs.length > (innerWidth < 350 ? 4 : 5) ? "…" : "");
+  setText(more, below.length ? `${below.length} more: ${names}` : "Back to first bus");
+}
+function showMore() {
+  const board = $("board"), end = $("more").className === "end";
+  board.scrollTo({ top: end ? 0 : board.scrollTop + board.clientHeight, behavior: still.matches ? "auto" : "smooth" });
+}
+
 function renderBoard() {
   const now = Date.now(), board = $("board");
   // ระหว่างโหลดป้ายใหม่ คงความสูงบอร์ดไว้ ฉากจะได้ไม่ขยับสองครั้ง
-  board.style.minHeight = state.busReady ? "" : `${board.offsetHeight}px`;
+  $("buses").style.minHeight = state.busReady ? "" : `${$("buses").offsetHeight}px`;
   const list = state.buses.filter(b => now - b.eta < STOP_MS).slice(0, CONFIG.MAX_ROWS);
   if (!list.length) {
     if (!board.querySelector(".note")) board.innerHTML = '<li class="note"></li>';
     setText(board.firstChild, state.busReady ? "No bus times right now" : "Loading buses");
+    renderMore();
     return;
   }
   if (board.querySelector(".note")) board.replaceChildren();
@@ -1893,16 +1945,10 @@ function renderBoard() {
     route.style.setProperty("--chip", chipColor(bus.route));
     setText(dest, bus.dest);
     const sec = Math.ceil((bus.eta - now) / 1000), here = sec <= 0;
-    // ~ = เวลาตามตาราง ยังไม่มีสัญญาณจากรถจริง
-    const text = here ? "NOW" : `${bus.scheduled ? "~" : ""}${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, "0")}`;
-    if (eta.dataset.text !== text) {
-      eta.dataset.text = text;
-      eta.setAttribute("aria-label", here ? "Arriving now" : `${Math.floor(sec / 60)} min ${sec % 60} sec${bus.scheduled ? ", scheduled" : ""}`);
-      if (here) eta.textContent = text;
-      else eta.innerHTML = [...text].map(c => (/\d/.test(c) ? `<i>${c}</i>` : c)).join("");
-    }
-    li.className = here ? "here" : sec <= 120 ? "soon" : "";
+    showEta(eta, bus, now);
+    li.className = here ? "here" : sec < 120 ? "soon" : "";
   });
+  renderMore();
 }
 
 // ═════════════ โหลดข้อมูล ═════════════
@@ -1920,7 +1966,8 @@ async function loadBuses() {
   renderBoard(); renderInfo();
 }
 
-// API บอกเวลาเป็นนาทีเต็ม ค่าที่ได้จึงคลาดได้ถึง 60 วินาที ถ้าขยับไม่เกินนี้ให้นับถอยหลังต่อเนื่อง ไม่กระโดดทุกครั้งที่รีเฟรช
+// API บอกเวลาเป็นนาทีเต็ม ถ้าเป็นรถคันเดิมให้นับต่อจากเวลาเดิม แต่ขยับเข้ามาอยู่ในนาทีที่ API บอก ตัวเลขบนบอร์ดจึงตรงกับแหล่งข้อมูลทุกครั้งที่รีเฟรช
+const NEAR_MS = 25000; // ห่างจากกลางนาทีได้ไม่เกินนี้ (เผื่อขอบ 5 วินาที ตัวเลขจะได้ไม่ตกทันทีหลังรีเฟรช)
 function mergeArrivals(old, fresh, now) {
   const pool = [...old];
   const merged = fresh.map(bus => {
@@ -1928,7 +1975,8 @@ function mergeArrivals(old, fresh, now) {
       (Math.abs(o.eta - bus.eta) <= 60000 || (state.live && o.eta <= now && bus.eta - now <= 90000)));
     if (i < 0) return bus;
     const { eta, gone } = pool.splice(i, 1)[0];
-    return { ...bus, eta, gone };
+    if (eta - now < DRIVE_MS + 2000) return { ...bus, eta, gone }; // เข้าฉากแล้ว ไม่ขยับเวลากลางทาง
+    return { ...bus, eta: new Date(Math.min(Math.max(+eta, +bus.eta - NEAR_MS), +bus.eta + NEAR_MS)), gone };
   });
   const passed = pool.filter(o => o.eta <= now && now - o.eta < 90000); // เพิ่งจอด จำไว้ไม่ให้โผล่ซ้ำ
   return [...passed, ...merged].sort((a, b) => a.eta - b.eta);
@@ -2108,9 +2156,10 @@ function aimMap(found, stop, bus) {
 function renderRoadEta() {
   if (!road) return;
   const next = state.buses.filter(b => b.route === road.route && b.dest === road.dest && !b.gone).sort((a, b) => a.eta - b.eta)[0];
-  const sec = next ? Math.ceil((next.eta - Date.now()) / 1000) : 0;
-  $("roadeta").className = sec <= 120 ? "soon" : "";
-  setText($("roadeta"), !next ? "" : sec <= 0 ? "NOW" : `${next.scheduled ? "~" : ""}${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, "0")}`);
+  const eta = $("roadeta");
+  eta.className = next && next.eta - Date.now() < 120000 ? "soon" : "";
+  if (next) showEta(eta, next, Date.now());
+  else { eta.textContent = eta.dataset.text = ""; eta.removeAttribute("aria-label"); }
 }
 $("roadclose").addEventListener("click", () => $("road").close());
 $("road").addEventListener("click", e => { if (e.target === e.currentTarget) e.currentTarget.close(); }); // แตะนอกแผง
@@ -2548,6 +2597,8 @@ $("demo").addEventListener("change", e => {
   renderInfo(); rebuildScene();
 });
 $("demo").addEventListener("submit", e => e.preventDefault());
+$("more").addEventListener("click", showMore);
+$("board").addEventListener("scroll", renderMore, { passive: true });
 
 // ═════════════ เริ่มทำงาน ═════════════
 document.addEventListener("visibilitychange", () => {
@@ -2556,7 +2607,7 @@ document.addEventListener("visibilitychange", () => {
   tick(); startGPS();
 });
 const watcher = new ResizeObserver(rebuildScene);
-[sceneEl, $("board"), $("near"), document.querySelector("header")].forEach(el => watcher.observe(el));
+[sceneEl, $("buses"), $("near"), document.querySelector("header")].forEach(el => watcher.observe(el));
 
 // เปิดมาเห็นรถกำลังจะออกจากป้ายเหมือนภาพใน widget (ไม่มีเลขสาย เพราะไม่ใช่รถบนบอร์ด)
 onRoad = [{ route: "", arrive: Date.now() - 4000, leave: Date.now() + 4000 }];
